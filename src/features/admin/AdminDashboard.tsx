@@ -1,0 +1,340 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  LayoutDashboard,
+  Clock,
+  Truck,
+  CheckCircle2,
+  ListOrdered,
+  XCircle,
+  Package,
+  Boxes,
+  Users,
+  BarChart3,
+  Settings,
+  LogOut,
+  Menu,
+  X,
+  Repeat,
+  LayoutTemplate,
+  BellRing,
+  UserCog,
+  Wallet,
+  PiggyBank,
+  BadgePercent,
+  LucideIcon,
+} from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { AdminPermission, staffRoleLabel } from '../../types';
+import { OverviewSection } from './sections/OverviewSection';
+import { OrdersSection, OrderDetail, OrderView } from './sections/OrdersSection';
+import { ProductsSection } from './sections/ProductsSection';
+import { InventorySection } from './sections/InventorySection';
+import { CustomersSection } from './sections/CustomersSection';
+import { ReportsSection } from './sections/ReportsSection';
+import { SettingsSection } from './sections/SettingsSection';
+import { AccessSection } from './sections/AccessSection';
+import { PaymentsSection } from './sections/PaymentsSection';
+import { FundTrackingSection } from './sections/FundTrackingSection';
+import { DiscountsSection } from './sections/DiscountsSection';
+import { HomepageSection } from './sections/HomepageSection';
+import { isPaymentNotification, PaymentNotificationsSection } from './sections/PaymentNotificationsSection';
+import { formatMoney } from '../../utils/format';
+import { NoAccess } from './sections/ui';
+
+export type AdminSection =
+  | 'dashboard'
+  | 'pending-orders'
+  | 'active-orders'
+  | 'delivered-orders'
+  | 'all-orders'
+  | 'cancelled-orders'
+  | 'payments'
+  | 'payment-notifications'
+  | 'funds'
+  | 'discounts'
+  | 'products'
+  | 'inventory'
+  | 'customers'
+  | 'homepage'
+  | 'reports'
+  | 'access'
+  | 'settings';
+
+interface NavItem {
+  id: AdminSection;
+  label: string;
+  icon: LucideIcon;
+  /** Any one of these permissions shows the item. Empty: everyone. */
+  needs: AdminPermission[];
+  /** Only the owner sees this item. */
+  ownerOnly?: boolean;
+  /** Shown indented under this main item. */
+  parent?: AdminSection;
+}
+
+const ORDER_READERS: AdminPermission[] = ['orders', 'payments', 'discounts', 'reports', 'customers'];
+
+/**
+ * The admin sidebar: business operations only, no shop navigation. Main items in order, each with
+ * the screens that belong to it indented underneath (so every earlier screen is still one tap away).
+ * Logout is the last item, after Settings.
+ */
+const NAV: NavItem[] = [
+  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, needs: [] },
+  { id: 'active-orders', label: 'Active Orders', icon: Truck, needs: ORDER_READERS },
+  { id: 'payment-notifications', label: 'Payment Notifications', icon: BellRing, needs: ['payments'], parent: 'active-orders' },
+  { id: 'pending-orders', label: 'New Orders', icon: Clock, needs: ORDER_READERS, parent: 'active-orders' },
+  { id: 'delivered-orders', label: 'Delivered Orders', icon: CheckCircle2, needs: ORDER_READERS },
+  { id: 'all-orders', label: 'All Orders', icon: ListOrdered, needs: ORDER_READERS },
+  { id: 'cancelled-orders', label: 'Cancelled Orders', icon: XCircle, needs: ORDER_READERS, parent: 'all-orders' },
+  { id: 'products', label: 'Product Management', icon: Package, needs: ['products'] },
+  { id: 'inventory', label: 'Inventory Management', icon: Boxes, needs: ['inventory', 'products'] },
+  { id: 'customers', label: 'Customer Management', icon: Users, needs: ['customers'] },
+  { id: 'discounts', label: 'Discounts', icon: BadgePercent, needs: ['discounts'], parent: 'customers' },
+  { id: 'homepage', label: 'Homepage Management', icon: LayoutTemplate, needs: ['products'] },
+  { id: 'access', label: 'User & Access Management', icon: UserCog, needs: [], ownerOnly: true },
+  { id: 'reports', label: 'Sales & Reports', icon: BarChart3, needs: ['reports'] },
+  { id: 'payments', label: 'Payments', icon: Wallet, needs: ['payments'], parent: 'reports' },
+  { id: 'funds', label: 'Fund Tracking', icon: PiggyBank, needs: ['payments', 'reports'], parent: 'reports' },
+  { id: 'settings', label: 'Settings', icon: Settings, needs: [] },
+];
+
+const ORDER_VIEWS: Partial<Record<AdminSection, OrderView>> = {
+  'pending-orders': 'pending',
+  'active-orders': 'active',
+  'delivered-orders': 'delivered',
+  'all-orders': 'all',
+  'cancelled-orders': 'cancelled',
+};
+
+/**
+ * The admin app. What appears here depends on the signed-in person's role and permissions,
+ * and the database rules apply the same limits to every read and write, so a hidden button
+ * is never the only thing standing in the way.
+ */
+export const AdminDashboard: React.FC = () => {
+  const { staffUser, can, isOwner, requestSignOut, storeProfile, orders, showToast } = useApp();
+  // Links in admin emails open a section or an order directly: /admin?section=inventory, /admin?order=<id>.
+  const [linked] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    const order = params.get('order');
+    const sectionParam = params.get('section') as AdminSection | null;
+    if (order || sectionParam) window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+    return { order, section: sectionParam && NAV.some(n => n.id === sectionParam) ? sectionParam : null };
+  });
+  const [section, setSection] = useState<AdminSection>(() => {
+    if (linked.order) return 'all-orders';
+    if (linked.section) return linked.section;
+    const saved = sessionStorage.getItem('seylat_admin_section') as AdminSection | null;
+    return saved && NAV.some(n => n.id === saved) ? saved : 'dashboard';
+  });
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [openOrderId, setOpenOrderId] = useState<string | null>(linked.order);
+
+  useEffect(() => sessionStorage.setItem('seylat_admin_section', section), [section]);
+
+  const allowed = (item: NavItem) => (item.ownerOnly ? isOwner : item.needs.length === 0 || item.needs.some(p => can(p)));
+  // A main item shows when its own screen or any screen under it is allowed.
+  const visibleNav = NAV.filter(item => allowed(item) || (!item.parent && NAV.some(c => c.parent === item.id && allowed(c))));
+  const target = (item: NavItem) => (allowed(item) ? item.id : NAV.find(c => c.parent === item.id && allowed(c))!.id);
+  const current = NAV.find(n => n.id === section)!;
+  const pendingCount = orders.filter(o => o.status === 'awaiting_transport_fee').length;
+  const toVerifyCount = orders.filter(isPaymentNotification).length;
+
+  // Instant alert when a customer reports a payment. Orders are a live listener, so this fires within
+  // seconds, without refreshing. Only staff who can confirm payments are alerted.
+  const seenNotifications = useRef<Set<string> | null>(null);
+  const canConfirm = can('payments');
+  useEffect(() => {
+    const current = orders.filter(o => o.paymentStatus === 'submitted');
+    const ids = new Set(current.map(o => `${o.id}:${o.paymentSubmission?.submittedAt ?? ''}`));
+    const seen = seenNotifications.current;
+    seenNotifications.current = ids;
+    if (!seen || !canConfirm) return; // first load: what is already waiting shows in the list, not as alerts
+    const fresh = current.filter(o => !seen.has(`${o.id}:${o.paymentSubmission?.submittedAt ?? ''}`));
+    if (!fresh.length) return;
+    for (const o of fresh) showToast(`New payment notification: ${o.customerName} says they paid ${formatMoney(o.total, storeProfile.currencySymbol)} for order ${o.orderNumber}.`, 'alert');
+    try {
+      const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (Ctx) {
+        const ctx = new Ctx();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.value = 880;
+        gain.gain.setValueAtTime(0.08, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.5);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start();
+        osc.stop(ctx.currentTime + 0.5);
+        osc.onended = () => ctx.close();
+      }
+    } catch {
+      // Sound is a nice-to-have; the browser may block it until the page is clicked.
+    }
+  }, [orders, canConfirm, showToast, storeProfile.currencySymbol]);
+
+  // Waiting notifications in the browser tab title, so they show even when the tab is in the background.
+  useEffect(() => {
+    const original = document.title;
+    return () => { document.title = original; };
+  }, []);
+  useEffect(() => {
+    const base = 'SEYLAT Admin';
+    document.title = canConfirm && toVerifyCount > 0 ? `(${toVerifyCount}) Payment notification${toVerifyCount === 1 ? '' : 's'} · ${base}` : base;
+  }, [toVerifyCount, canConfirm]);
+
+  const go = (s: AdminSection) => {
+    setSection(s);
+    setMenuOpen(false);
+    document.getElementById('admin-main')?.scrollTo({ top: 0 });
+  };
+
+  const openOrder = orders.find(o => o.id === openOrderId);
+  const orderView = ORDER_VIEWS[section];
+
+  const content = !allowed(current) ? (
+    <NoAccess area={current.label.toLowerCase()} />
+  ) : orderView ? (
+    <OrdersSection view={orderView} openOrderId={openOrderId} setOpenOrderId={setOpenOrderId} />
+  ) : section === 'dashboard' ? (
+    <OverviewSection go={go} openOrder={setOpenOrderId} />
+  ) : section === 'products' ? (
+    <ProductsSection />
+  ) : section === 'inventory' ? (
+    <InventorySection />
+  ) : section === 'customers' ? (
+    <CustomersSection openOrder={setOpenOrderId} />
+  ) : section === 'homepage' ? (
+    <HomepageSection />
+  ) : section === 'reports' ? (
+    <ReportsSection />
+  ) : section === 'payments' ? (
+    <PaymentsSection />
+  ) : section === 'payment-notifications' ? (
+    <PaymentNotificationsSection openOrder={setOpenOrderId} />
+  ) : section === 'funds' ? (
+    <FundTrackingSection />
+  ) : section === 'discounts' ? (
+    <DiscountsSection />
+  ) : section === 'access' ? (
+    <AccessSection />
+  ) : (
+    <SettingsSection />
+  );
+
+  const navList = (
+    <nav aria-label="Admin navigation" className="flex-1 overflow-y-auto py-3 px-2 space-y-0.5">
+      {visibleNav.map(item => {
+        const Icon = item.icon;
+        const active = item.id === section;
+        const child = Boolean(item.parent);
+        return (
+          <button
+            key={item.id}
+            onClick={() => go(target(item))}
+            aria-current={active ? 'page' : undefined}
+            className={`w-full flex items-center gap-3 rounded-xl font-semibold transition-colors ${
+              child ? 'pl-10 pr-3 min-h-[36px] text-[13px]' : 'px-3 min-h-[42px] text-sm'
+            } ${active ? 'bg-emerald-500/15 text-white' : child ? 'text-emerald-100/65 hover:bg-white/5 hover:text-white' : 'text-emerald-100/85 hover:bg-white/5 hover:text-white'}`}
+          >
+            <Icon className={`${child ? 'w-3.5 h-3.5' : 'w-4 h-4'} shrink-0 ${active ? 'text-emerald-300' : ''}`} />
+            <span className="flex-1 text-left">{item.label}</span>
+            {(item.id === 'payments' || item.id === 'payment-notifications') && toVerifyCount > 0 && (
+              <span className="text-[10px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1.5 py-0.5 tabular-nums">{toVerifyCount}</span>
+            )}
+            {item.id === 'pending-orders' && pendingCount > 0 && (
+              <span className="text-[10px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1.5 py-0.5 tabular-nums">{pendingCount}</span>
+            )}
+          </button>
+        );
+      })}
+      <button
+        onClick={() => requestSignOut()}
+        className="w-full mt-2 flex items-center gap-3 px-3 min-h-[42px] rounded-xl text-sm font-bold text-rose-100 bg-rose-500/10 border border-rose-400/25 hover:bg-rose-500/20"
+      >
+        <LogOut className="w-4 h-4 shrink-0" /> <span className="flex-1 text-left">Logout</span>
+      </button>
+    </nav>
+  );
+
+  const footer = (
+    <div className="p-3 border-t border-white/10 space-y-1">
+      <div className="px-3 py-2 flex items-center gap-2.5" title="Signed in account">
+        <span className="w-8 h-8 rounded-lg bg-amber-400 text-amber-950 text-xs font-extrabold flex items-center justify-center shrink-0">
+          {(staffUser?.name ?? '?').trim().charAt(0).toUpperCase()}
+        </span>
+        <div className="min-w-0">
+          <p className="text-sm font-bold text-white truncate">{staffUser?.name}</p>
+          <p className="text-[11px] text-amber-300 font-semibold truncate">{staffUser ? staffRoleLabel(staffUser) : ''}</p>
+        </div>
+      </div>
+      <button onClick={() => requestSignOut('switch')} className="w-full flex items-center gap-3 px-3 min-h-[40px] rounded-xl text-sm text-emerald-100/80 hover:bg-white/5">
+        <Repeat className="w-4 h-4" /> Switch account
+      </button>
+    </div>
+  );
+
+  const brand = (
+    <div className="px-5 h-16 flex items-center gap-2 border-b border-white/10 shrink-0">
+      <span className="w-8 h-8 rounded-xl bg-emerald-500 text-emerald-950 font-extrabold flex items-center justify-center">S</span>
+      <div>
+        <p className="text-sm font-extrabold text-white leading-tight">{storeProfile.name}</p>
+        <p className="text-[10px] text-emerald-300 uppercase tracking-wider">Admin</p>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-100 lg:flex">
+      {/* Desktop sidebar */}
+      <aside className="hidden lg:flex lg:flex-col w-64 shrink-0 bg-gradient-to-b from-emerald-950 to-slate-950 h-screen sticky top-0">
+        {brand}
+        {navList}
+        {footer}
+      </aside>
+
+      {/* Phone / tablet top bar */}
+      <header className="lg:hidden sticky top-0 z-30 bg-emerald-950 text-white h-14 px-3 flex items-center justify-between pt-[env(safe-area-inset-top)]">
+        <button onClick={() => setMenuOpen(true)} aria-label="Open menu" className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
+          <Menu className="w-5 h-5" />
+        </button>
+        <p className="text-sm font-bold">{current.label}</p>
+        <div className="flex items-center">
+        {canConfirm && (
+          <button onClick={() => go('payment-notifications')} aria-label={`${toVerifyCount} payment notifications waiting`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
+            <BellRing className="w-5 h-5" />
+            {toVerifyCount > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{toVerifyCount}</span>}
+          </button>
+        )}
+        <button onClick={() => go('pending-orders')} aria-label={`${pendingCount} new orders waiting for a transport fee`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
+          <Clock className="w-5 h-5" />
+          {pendingCount > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{pendingCount}</span>}
+        </button>
+        </div>
+      </header>
+
+      {menuOpen && (
+        <div className="lg:hidden fixed inset-0 z-40">
+          <div className="absolute inset-0 bg-black/60" onClick={() => setMenuOpen(false)} />
+          <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] bg-gradient-to-b from-emerald-950 to-slate-950 flex flex-col pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] animate-in slide-in-from-left duration-200">
+            <div className="flex items-center justify-between pr-2">
+              {brand}
+              <button onClick={() => setMenuOpen(false)} aria-label="Close menu" className="min-h-[44px] min-w-[44px] flex items-center justify-center text-emerald-200">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {navList}
+            {footer}
+          </aside>
+        </div>
+      )}
+
+      <main id="admin-main" className="flex-1 min-w-0 p-4 sm:p-6 pb-[calc(2rem+env(safe-area-inset-bottom))]">
+        <div className="max-w-6xl mx-auto">{content}</div>
+      </main>
+
+      {/* Order details opened from the dashboard or a customer profile */}
+      {openOrder && !orderView && <OrderDetail order={openOrder} canManage={can('orders')} onClose={() => setOpenOrderId(null)} />}
+    </div>
+  );
+};

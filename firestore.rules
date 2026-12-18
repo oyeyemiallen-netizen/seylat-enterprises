@@ -1,0 +1,514 @@
+rules_version = '2';
+
+// SEYLAT role-based access control.
+// Roles live in users/{uid}.role: 'customer', 'admin' or 'owner'.
+// Admins get only the areas listed in users/{uid}.permissions; the owner has every permission.
+// Every rule below is checked by Firestore on Google's servers, so hiding a button in the app
+// is never the only protection.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Anything not matched below is denied.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Helpers
+    // ---------------------------------------------------------------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function uid() {
+      return request.auth.uid;
+    }
+
+    function userPath(id) {
+      return /databases/$(database)/documents/users/$(id);
+    }
+
+    function hasProfile() {
+      return signedIn() && exists(userPath(uid()));
+    }
+
+    function me() {
+      return get(userPath(uid())).data;
+    }
+
+    function isActive() {
+      return hasProfile() && me().status == 'active';
+    }
+
+    function isOwner() {
+      return isActive() && me().role == 'owner';
+    }
+
+    function isAdmin() {
+      return isActive() && me().role == 'admin';
+    }
+
+    function isStaff() {
+      return isOwner() || isAdmin();
+    }
+
+    function isCustomer() {
+      return isActive() && me().role == 'customer';
+    }
+
+    // Owner, or an admin the owner granted this area to.
+    function can(area) {
+      return isOwner() || (isAdmin() && me().permissions is list && area in me().permissions);
+    }
+
+    // The business owner's account. Only this verified email can create the first owner profile.
+    function isBootstrapOwnerEmail() {
+      return signedIn()
+        && request.auth.token.email == 'oyeyemiallen@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function changesOnly(keys) {
+      return incoming().diff(existing()).affectedKeys().hasOnly(keys);
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isNonEmptyString(value, max) {
+      return value is string && value.size() > 0 && value.size() <= max;
+    }
+
+    // ---------------------------------------------------------------
+    // Users: customers, admins and the owner
+    // ---------------------------------------------------------------
+    function profileKeys() {
+      return ['id', 'role', 'status', 'name', 'email', 'phone', 'authEmail', 'savedAddresses',
+              'favoriteProductIds', 'createdAt', 'updatedAt', 'permissions', 'username', 'createdBy',
+              'marketingEmails', 'staffRole'];
+    }
+
+    // Fields a person may change on their own profile. Role, status and permissions are not among them.
+    function selfEditableKeys() {
+      return ['name', 'email', 'phone', 'savedAddresses', 'favoriteProductIds', 'marketingEmails', 'updatedAt'];
+    }
+
+    function isValidNewProfile(userId) {
+      return incoming().keys().hasOnly(profileKeys())
+        && incoming().id == userId
+        && (incoming().status == 'active'
+            // The owner may create a staff account that starts out deactivated.
+            || (incoming().status == 'deactivated' && incoming().role == 'admin' && isOwner()))
+        && isNonEmptyString(incoming().name, 120)
+        && incoming().phone is string && incoming().phone.size() <= 32
+        && incoming().authEmail is string
+        && incoming().savedAddresses is list && incoming().savedAddresses.size() <= 20;
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && (uid() == userId || isOwner() || can('customers')
+        || (can('discounts') && resource.data.role == 'customer'));
+
+      // Admins with the customers (or discounts) area may list customers only; the owner may list everyone.
+      allow list: if isOwner() || ((can('customers') || can('discounts')) && resource.data.role == 'customer');
+
+      allow create: if signedIn() && isValidNewProfile(userId) && (
+        // Public registration can only ever create a customer for yourself.
+        (uid() == userId && incoming().role == 'customer'
+          && !('permissions' in incoming()) && !('staffRole' in incoming()))
+        // The business owner's verified Google account sets up the owner profile once.
+        || (uid() == userId && incoming().role == 'owner' && isBootstrapOwnerEmail())
+        // Only the owner creates admin profiles.
+        || (isOwner() && uid() != userId && incoming().role == 'admin' && incoming().permissions is list)
+      );
+
+      allow update: if signedIn() && (
+        // Your own personal details.
+        (uid() == userId && changesOnly(selfEditableKeys()))
+        // Staff with the customers area may activate or deactivate customer accounts.
+        || (can('customers') && existing().role == 'customer' && changesOnly(['status', 'updatedAt']))
+        // The owner manages admins: permissions, status and details.
+        || (isOwner() && existing().role == 'admin'
+            && changesOnly(['permissions', 'staffRole', 'status', 'name', 'phone', 'username', 'updatedAt']))
+      ) && incoming().role == existing().role;
+
+      allow delete: if isOwner() && existing().role == 'admin';
+    }
+
+    // ---------------------------------------------------------------
+    // Staff sign-in activity. Each staff member records only their own sign-ins; the log is
+    // append-only, and only the owner can read it.
+    // ---------------------------------------------------------------
+    match /loginActivity/{entryId} {
+      allow get, list: if isOwner();
+      allow create: if isStaff()
+        && incoming().keys().hasOnly(['uid', 'name', 'role', 'staffRole', 'method', 'at', 'device'])
+        && incoming().uid == uid()
+        && incoming().role == me().role
+        && incoming().method in ['password', 'google']
+        && incoming().at is string
+        && incoming().device is string && incoming().device.size() <= 80;
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Login aliases: lets people sign in with a phone number or admin username.
+    // Readable one at a time by key (never listable), so it cannot be used to dump accounts.
+    // ---------------------------------------------------------------
+    match /loginAliases/{alias} {
+      allow get: if true;
+      allow list: if false;
+      allow create: if signedIn()
+        && incoming().keys().hasOnly(['uid', 'authEmail', 'type'])
+        && incoming().authEmail is string
+        && ((incoming().uid == uid() && incoming().authEmail == request.auth.token.email) || isOwner());
+      allow delete: if signedIn() && (existing().uid == uid() || isOwner());
+      allow update: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Store settings
+    // ---------------------------------------------------------------
+    function deliveryPricingKeys() {
+      return ['baseDeliveryFee', 'freeDeliveryThreshold', 'estimatedDeliveryMin',
+              'estimatedDeliveryMax', 'serviceRadiusKm', 'updatedAt'];
+    }
+
+    match /store/{storeId} {
+      allow get, list: if true;
+      allow create: if isOwner() && isValidId(storeId);
+      allow update: if isValidId(storeId) && (
+        isOwner() || (can('products') && changesOnly(deliveryPricingKeys()))
+      ) && incoming().baseDeliveryFee is number && incoming().baseDeliveryFee >= 0;
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Products, prices and stock
+    // ---------------------------------------------------------------
+    // SP (price) is the only product price: no cost or alternative price fields on products.
+    function isValidProduct(productId) {
+      return incoming().keys().hasAll(['id', 'name', 'category', 'price', 'unit', 'inStock', 'stockCount'])
+        && !incoming().keys().hasAny(['originalPrice', 'purchaseCost', 'costPrice', 'averageCost'])
+        && incoming().id == productId
+        && isNonEmptyString(incoming().name, 200)
+        && incoming().category is string && incoming().category.size() <= 50
+        && incoming().price is number && incoming().price >= 0
+        && incoming().unit is string && incoming().unit.size() <= 100
+        && incoming().inStock is bool
+        && incoming().stockCount is number && incoming().stockCount >= 0;
+    }
+
+    function stockKeys() {
+      return ['stockCount', 'inStock', 'stockUpdatedAt', 'updatedAt'];
+    }
+
+    match /products/{productId} {
+      // The catalogue is public.
+      allow get, list: if true;
+      allow create: if isValidId(productId) && can('products') && isValidProduct(productId);
+      allow update: if isValidId(productId) && isValidProduct(productId) && (
+        can('products')
+        // Inventory staff and order handling may only move stock.
+        || ((can('inventory') || can('orders')) && changesOnly(stockKeys()))
+      );
+      allow delete: if can('products');
+    }
+
+    // Product categories: public to read, edited by staff with products access.
+    match /categories/{categoryId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(categoryId) && can('products')
+        && incoming().keys().hasOnly(['id', 'label', 'order', 'createdAt', 'updatedAt'])
+        && isNonEmptyString(incoming().label, 40)
+        && incoming().order is number;
+      allow delete: if can('products');
+    }
+
+    // Price history is append-only.
+    match /priceHistory/{changeId} {
+      allow get, list: if can('products') || can('reports');
+      allow create: if can('products')
+        && incoming().by == uid()
+        && incoming().oldPrice is number && incoming().newPrice is number;
+      allow update, delete: if false;
+    }
+
+    // Inventory movements are append-only, so the history cannot be rewritten.
+    match /inventoryTransactions/{txId} {
+      allow get, list: if can('inventory') || can('products') || can('reports');
+      allow create: if (can('inventory') || can('products') || can('orders'))
+        && incoming().by == uid()
+        && incoming().delta is number
+        && incoming().after is number && incoming().after >= 0;
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Email delivery log. Written only by the server (Cloud Functions bypass these rules);
+    // the owner can read it to see what was sent, skipped or failed.
+    // ---------------------------------------------------------------
+    match /mailLog/{entryId} {
+      allow get, list: if isOwner();
+      allow write: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Orders
+    // ---------------------------------------------------------------
+    function isOwnOrder() {
+      return signedIn() && existing().customerId == uid();
+    }
+
+    function staffCanSeeOrders() {
+      return can('orders') || can('payments') || can('discounts') || can('reports') || can('customers');
+    }
+
+    // ---- Discounts --------------------------------------------------
+    // The naira a customer's account discount gives on a products value. Must match
+    // discountAmount() in src/utils/discounts.ts: percent rounds down, fixed is capped at the value.
+    function accountDiscountOn(d, subtotal) {
+      return d.type == 'percent' ? math.floor(subtotal * d.value / 100.0)
+        : (d.value < subtotal ? d.value : subtotal);
+    }
+
+    // A new order carries exactly the customer's own account discount (or none). The customer
+    // cannot add, raise or invent a discount: the amount is worked out here from the record staff set.
+    function newOrderDiscountValid() {
+      let path = /databases/$(database)/documents/customerDiscounts/$(uid());
+      let d = exists(path) ? get(path).data : {'active': false};
+      let expected = d.active == true ? accountDiscountOn(d, incoming().subtotal) : 0;
+      let lines = incoming().get('discountLines', []);
+      return !incoming().keys().hasAny(['discountUpdatedAt', 'discountUpdatedBy', 'discountUpdatedByName'])
+        && incoming().discount == expected
+        && lines is list
+        && (expected == 0
+          ? lines.size() == 0
+          : (lines.size() == 1
+             && lines[0].keys().hasOnly(['scope', 'type', 'value', 'amount', 'source', 'approvedBy', 'approvedByName'])
+             && lines[0].scope == 'order' && lines[0].source == 'customer'
+             && lines[0].type == d.type && lines[0].value == d.value
+             && lines[0].amount == expected && lines[0].approvedBy == d.updatedBy));
+    }
+
+    function discountFieldsKept() {
+      return same('discount') && same('discountLines') && same('discountUpdatedAt')
+        && same('discountUpdatedBy') && same('discountUpdatedByName');
+    }
+
+    // Staff with the discounts permission may add, change or remove an order's discount, only before
+    // any payment is submitted or confirmed, and never more than the products are worth.
+    function discountChangeAllowed() {
+      return discountFieldsKept() || (
+        can('discounts')
+        && existing().status in ['awaiting_transport_fee', 'awaiting_payment']
+        && existing().paymentStatus in ['pending', 'rejected']
+        && incoming().status == existing().status
+        && incoming().discount is int && incoming().discount >= 0
+        && incoming().discount <= incoming().subtotal
+        && incoming().discountLines is list && incoming().discountLines.size() <= 62
+        && incoming().discountUpdatedBy == uid()
+        && incoming().total >= existing().get('amountReceived', 0));
+    }
+
+    function discountKeys() {
+      return ['discount', 'discountLines', 'discountUpdatedAt', 'discountUpdatedBy', 'discountUpdatedByName',
+              'total', 'updatedAt', 'statusHistory'];
+    }
+
+    function isValidNewOrder() {
+      return incoming().keys().hasAll(['id', 'orderNumber', 'customerId', 'items', 'status', 'subtotal',
+                                       'deliveryFee', 'tip', 'discount', 'total', 'paymentMethod',
+                                       'paymentStatus', 'stockDeducted', 'deliveryAddress', 'statusHistory'])
+        && incoming().customerId == uid()
+        // New orders wait for staff to set the transportation cost; nothing is paid yet.
+        && incoming().status == 'awaiting_transport_fee'
+        && incoming().paymentStatus == 'pending'
+        && incoming().get('amountReceived', 0) == 0
+        && !incoming().keys().hasAny(['receiptNumber', 'paidAt', 'paymentConfirmedBy', 'paymentConfirmedAt', 'paymentSubmission'])
+        && incoming().stockDeducted == false
+        && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 60
+        && incoming().subtotal is number && incoming().subtotal > 0
+        && incoming().deliveryFee == 0
+        && incoming().tip is number && incoming().tip >= 0
+        // Only the customer's own account discount, exactly as staff set it; nothing else.
+        && newOrderDiscountValid()
+        && incoming().total == incoming().subtotal + incoming().tip - incoming().discount
+        && incoming().paymentMethod in ['cash_on_delivery', 'pos_on_delivery', 'bank_transfer'];
+    }
+
+    function same(key) {
+      return incoming().get(key, null) == existing().get(key, null);
+    }
+
+    // Money and identity of an order never change, except the transport cost set by staff.
+    function orderMoneyConsistent() {
+      return same('customerId') && same('orderNumber') && same('items')
+        && same('subtotal') && same('tip')
+        && incoming().deliveryFee is number && incoming().deliveryFee >= 0
+        && incoming().total == incoming().subtotal + incoming().deliveryFee + incoming().tip - incoming().discount;
+    }
+
+    // The transport cost can only change before any payment is submitted or confirmed.
+    function transportChangeAllowed() {
+      return same('deliveryFee') || (
+        existing().status in ['awaiting_transport_fee', 'awaiting_payment']
+        && existing().paymentStatus in ['pending', 'rejected']
+        && can('orders'));
+    }
+
+    // Money received, the receipt and who confirmed it are written only when authorised staff confirm
+    // a payment, and a confirmed (paid) payment can never be confirmed again or edited.
+    function paymentFieldsKept() {
+      return same('amountReceived') && same('receiptNumber') && same('paidAt')
+        && same('paymentConfirmedBy') && same('paymentConfirmedAt') && same('paymentConfirmedByName')
+        && same('paymentReference');
+    }
+
+    function paymentChangeAllowed() {
+      return (same('paymentStatus') && paymentFieldsKept())
+        // Authorised staff mark a submitted payment as being checked.
+        || (can('payments') && existing().paymentStatus == 'submitted' && incoming().paymentStatus == 'verifying' && paymentFieldsKept())
+        // Authorised staff confirm money they verified: part (partial) or all of it (paid, with a receipt).
+        || (can('payments') && !(existing().paymentStatus in ['paid', 'refunded'])
+            && !(existing().status in ['awaiting_transport_fee', 'cancelled'])
+            && incoming().amountReceived is number
+            && incoming().amountReceived > existing().get('amountReceived', 0)
+            && incoming().amountReceived <= incoming().total
+            && ((incoming().paymentStatus == 'partial' && incoming().amountReceived < incoming().total
+                 && same('receiptNumber') && same('paymentConfirmedBy'))
+                || (incoming().paymentStatus == 'paid' && incoming().amountReceived == incoming().total
+                    && incoming().paymentConfirmedBy == uid() && incoming().receiptNumber is string
+                    && incoming().paymentConfirmedAt is string)))
+        // Authorised staff reject a payment they could not verify.
+        || (can('payments') && existing().paymentStatus in ['submitted', 'verifying']
+            && incoming().paymentStatus in ['rejected', 'partial'] && paymentFieldsKept())
+        // Refund of a confirmed payment on a cancelled order (the confirmation itself is kept).
+        || (can('payments') && existing().paymentStatus in ['paid', 'partial'] && existing().status == 'cancelled'
+            && incoming().paymentStatus == 'refunded' && paymentFieldsKept());
+    }
+
+    // Fulfilment and delivery only start once the payment is confirmed in full.
+    function fulfilmentNeedsPayment() {
+      return !(incoming().status in ['payment_confirmed', 'processing', 'ready', 'out_for_delivery', 'delivered'])
+        || incoming().paymentStatus == 'paid';
+    }
+
+    // The only change a customer can make: send their payment details after the invoice is issued.
+    // This never confirms the payment.
+    function customerSubmitsPayment() {
+      return isCustomer() && isOwnOrder()
+        && changesOnly(['status', 'paymentStatus', 'paymentSubmission', 'updatedAt', 'statusHistory'])
+        && existing().status == 'awaiting_payment'
+        && existing().paymentStatus in ['pending', 'rejected', 'partial']
+        && incoming().status == 'payment_verification'
+        && incoming().paymentStatus == 'submitted'
+        && incoming().paymentSubmission is map;
+    }
+
+    match /orders/{orderId} {
+      // Customers only ever see their own orders.
+      allow get: if isValidId(orderId) && (isOwnOrder() || staffCanSeeOrders());
+      allow list: if isOwnOrder() || staffCanSeeOrders();
+
+      // Only active customers place orders, for themselves, as new unpaid orders.
+      allow create: if isValidId(orderId) && isCustomer() && incoming().id == orderId && isValidNewOrder();
+
+      allow update: if isValidId(orderId) && (
+        customerSubmitsPayment()
+        || ((can('orders') || (can('payments') && changesOnly(['status', 'paymentStatus', 'amountReceived',
+                'paymentMethod', 'paymentReference', 'paidAt', 'paymentConfirmedAt', 'paymentConfirmedBy',
+                'paymentConfirmedByName', 'receiptNumber', 'paymentRejectionReason', 'updatedAt', 'statusHistory']))
+             || (can('discounts') && changesOnly(discountKeys())))
+            && orderMoneyConsistent() && transportChangeAllowed() && paymentChangeAllowed() && fulfilmentNeedsPayment()
+            && discountChangeAllowed())
+      );
+
+      allow delete: if isOwner();
+    }
+
+    // ---------------------------------------------------------------
+    // Payment history (fund tracking). Permanent: entries can never be edited or deleted, even when
+    // an order is cancelled or removed. Only staff allowed to handle payments (or see reports) read it.
+    // ---------------------------------------------------------------
+    match /paymentRecords/{recordId} {
+      allow get, list: if can('payments') || can('reports');
+      allow create: if isValidId(recordId) && incoming().id == recordId && incoming().by == uid()
+        && incoming().orderId is string && incoming().amount is number && incoming().amount >= 0
+        && (
+          (can('payments') && incoming().action in ['verifying', 'confirmed', 'rejected', 'note', 'refunded'])
+          || (isCustomer() && incoming().action == 'submitted' && incoming().customerId == uid()
+              && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == uid())
+        );
+      allow update, delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Customer account discounts, at customerDiscounts/{customerId}. A customer can read only their
+    // own; only staff with the discounts permission can see, set, change or remove them.
+    // ---------------------------------------------------------------
+    match /customerDiscounts/{customerId} {
+      allow get: if isValidId(customerId) && ((signedIn() && uid() == customerId) || can('discounts'));
+      allow list: if can('discounts');
+      allow create, update: if isValidId(customerId) && can('discounts')
+        && incoming().keys().hasOnly(['customerId', 'customerName', 'type', 'value', 'active', 'createdAt', 'createdBy',
+                                      'createdByName', 'updatedAt', 'updatedBy', 'updatedByName'])
+        && incoming().customerId == customerId
+        && isNonEmptyString(incoming().customerName, 120)
+        && incoming().type in ['percent', 'fixed']
+        && incoming().value is number && incoming().value > 0
+        && (incoming().type == 'percent' ? incoming().value <= 100 : (incoming().value is int && incoming().value <= 100000000))
+        && incoming().active is bool
+        && incoming().updatedBy == uid()
+        && get(userPath(customerId)).data.role == 'customer';
+      allow delete: if can('discounts');
+    }
+
+    // Discount history. Permanent: entries can never be edited or deleted.
+    match /discountRecords/{recordId} {
+      allow get, list: if can('discounts') || can('reports');
+      allow create: if isValidId(recordId) && incoming().id == recordId && incoming().by == uid()
+        && incoming().at is string
+        && incoming().kind in ['order', 'account']
+        && (
+          (can('discounts') && incoming().approvedBy == uid()
+            && incoming().action in ['applied', 'changed', 'removed', 'assigned'])
+          // The record of a customer's account discount on the order they are placing, written with it.
+          || (isCustomer() && incoming().kind == 'order' && incoming().action == 'auto'
+              && incoming().customerId == uid()
+              && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == uid()
+              && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.discount == incoming().discountAmount
+              && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.discountLines[0].approvedBy == incoming().approvedBy)
+        );
+      allow update, delete: if false;
+    }
+
+    // Each bank / POS reference can be confirmed once only, so one transfer is never counted twice.
+    match /paymentRefs/{refKey} {
+      allow get: if can('payments');
+      allow create: if can('payments') && incoming().by == uid();
+      allow update, delete: if false;
+    }
+
+    // Payment screenshots or slips customers upload. For reference only: never confirms a payment.
+    match /paymentEvidence/{evidenceId} {
+      allow get: if isValidId(evidenceId) && (can('payments') || can('orders')
+        || (signedIn() && existing().customerId == uid()));
+      allow create: if isValidId(evidenceId) && isCustomer() && incoming().id == evidenceId
+        && incoming().customerId == uid()
+        && incoming().contentType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+        && incoming().dataUrl is string && incoming().dataUrl.size() < 900000
+        && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == uid();
+      allow update, delete: if false;
+    }
+  }
+}

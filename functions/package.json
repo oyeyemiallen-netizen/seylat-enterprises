@@ -1,0 +1,21 @@
+{
+  "name": "seylat-functions",
+  "private": true,
+  "description": "Server-side email notifications for SEYLAT (Firebase Cloud Functions + Resend).",
+  "main": "lib/index.js",
+  "engines": { "node": "22" },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "preview": "tsx scripts/preview.ts",
+    "test": "tsx scripts/test.ts",
+    "deploy": "firebase deploy --only functions"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.3.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.0"
+  }
+}

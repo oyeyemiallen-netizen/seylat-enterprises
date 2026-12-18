@@ -1,0 +1,815 @@
+import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import {
+  Product,
+  Category,
+  UNCATEGORIZED,
+  CartItem,
+  Order,
+  StoreProfile,
+  ProductCategory,
+  DeliveryAddress,
+  UserProfile,
+  AdminPermission,
+  ALL_ADMIN_PERMISSIONS,
+  PaymentMethod,
+  CustomerDiscount,
+} from '../types';
+import { INITIAL_STORE_PROFILE } from '../data/initialData';
+import { DEFAULT_CATEGORIES, UNCATEGORIZED_LABEL } from '../data/categories';
+import { db, auth, describeFirebaseError } from '../services/firebase';
+import { collection, onSnapshot, doc, updateDoc, setDoc, query, where } from 'firebase/firestore';
+import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
+import * as authService from '../services/auth';
+import * as ops from '../services/operations';
+import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrder, nowIso, toTime } from '../utils/format';
+
+interface Toast {
+  id: string;
+  message: string;
+  type?: 'success' | 'info' | 'alert';
+}
+
+/**
+ * Screens of the customer app.
+ * The bottom navigation shows 'shop' (Home), 'categories', 'account' (You) and 'cart'.
+ * 'tracking' is reached from inside those screens.
+ */
+export type AppTab = 'shop' | 'categories' | 'account' | 'cart' | 'tracking';
+
+const APP_TABS: AppTab[] = ['shop', 'categories', 'account', 'cart', 'tracking'];
+
+type ToastType = 'success' | 'info' | 'alert';
+
+interface AppContextType {
+  // Routing between the customer app ('/') and the admin app ('/admin')
+  currentRoute: string;
+  navigateTo: (route: string) => void;
+
+  // Session
+  /** False until Firebase has said whether someone is signed in and their profile has loaded. */
+  authReady: boolean;
+  /** The signed-in person's profile, whatever their role. */
+  profile: UserProfile | null;
+  /** The signed-in customer, or null when nobody (or a staff member) is signed in. */
+  currentUser: UserProfile | null;
+  /** The signed-in admin or owner, or null. */
+  staffUser: UserProfile | null;
+  isOwner: boolean;
+  can: (area: AdminPermission) => boolean;
+  /** An actor record for audit fields. */
+  actor: ops.Actor | null;
+  /** The signed-in customer's own special discount (applied automatically to their orders), or null. */
+  myDiscount: CustomerDiscount | null;
+
+  signIn: (identifier: string, password: string) => Promise<UserProfile | null>;
+  registerCustomer: (input: authService.CustomerRegistration) => Promise<UserProfile>;
+  signInStaffWithGoogle: () => Promise<UserProfile>;
+  requestPasswordReset: (identifier: string) => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  logout: () => Promise<void>;
+  /** Asks the person to confirm before signing out. "switch" explains how to change to another account. */
+  requestSignOut: (mode?: 'logout' | 'switch') => void;
+  signOutRequest: 'logout' | 'switch' | null;
+  cancelSignOut: () => void;
+  confirmSignOut: () => Promise<void>;
+
+  // Customer account
+  updateCustomerProfile: (updates: Partial<Pick<UserProfile, 'name' | 'email' | 'phone' | 'savedAddresses' | 'favoriteProductIds' | 'marketingEmails'>>, successMessage?: string) => Promise<boolean>;
+  addSavedAddress: (address: DeliveryAddress) => Promise<void>;
+  updateSavedAddress: (address: DeliveryAddress) => Promise<void>;
+  deleteSavedAddress: (addressId: string) => Promise<void>;
+  setDefaultAddress: (addressId: string) => Promise<void>;
+  isAuthModalOpen: boolean;
+  setIsAuthModalOpen: (open: boolean) => void;
+  authModalMode: 'login' | 'register';
+  setAuthModalMode: (mode: 'login' | 'register') => void;
+  openAuth: (mode?: 'login' | 'register') => void;
+  isAccountDrawerOpen: boolean;
+  setIsAccountDrawerOpen: (open: boolean) => void;
+
+  // Store settings
+  storeProfile: StoreProfile;
+  updateStoreProfile: (updates: Partial<StoreProfile>) => Promise<boolean>;
+
+  // Catalogue
+  /** Every product, including deactivated ones (staff screens). */
+  allProducts: Product[];
+  /** Editable categories, in shop order (from the database, or the defaults until staff save any). */
+  categories: Category[];
+  /** True once categories have been saved to the database at least once. */
+  categoriesSaved: boolean;
+  categoryLabel: (id: string) => string;
+  /** Products customers can see. */
+  products: Product[];
+  productsLoaded: boolean;
+
+  // Cart
+  cart: CartItem[];
+  cartCount: number;
+  cartSubtotal: number;
+  addToCart: (product: Product, quantity?: number, instructions?: string) => void;
+  updateCartQuantity: (productId: string, quantity: number) => void;
+  removeFromCart: (productId: string) => void;
+  clearCart: () => void;
+  isCartOpen: boolean;
+  setIsCartOpen: (open: boolean) => void;
+
+  // Orders
+  /** The customer's own orders, or every order for staff who may see them. */
+  orders: Order[];
+  ordersLoaded: boolean;
+  activeOrderId: string | null;
+  setActiveOrderId: (id: string | null) => void;
+  activeOrder: Order | undefined;
+  placeOrder: (address: DeliveryAddress, paymentMethod: PaymentMethod, tip: number) => Promise<Order | null>;
+
+  // Customer UI navigation
+  activeTab: AppTab;
+  setActiveTab: (tab: AppTab) => void;
+  activeCategory: ProductCategory;
+  setActiveCategory: (cat: ProductCategory) => void;
+  searchQuery: string;
+  setSearchQuery: (q: string) => void;
+  selectedProduct: Product | null;
+  setSelectedProduct: (p: Product | null) => void;
+
+  // Device simulation wrapper
+  viewMode: 'responsive' | 'mobile-frame';
+  setViewMode: (mode: 'responsive' | 'mobile-frame') => void;
+  deviceType: 'iphone' | 'android';
+  setDeviceType: (device: 'iphone' | 'android') => void;
+
+  // Notifications
+  toasts: Toast[];
+  showToast: (message: string, type?: ToastType) => void;
+  dismissToast: (id: string) => void;
+
+  /** Runs a staff or customer action, shows a toast on success or a readable error on failure. */
+  runAction: <T>(action: () => Promise<T>, successMessage?: string) => Promise<T | undefined>;
+}
+
+const AppContext = createContext<AppContextType | undefined>(undefined);
+
+/** Automatic sign-out: staff after 30 idle minutes or 12 hours in total, customers after 30 idle days. */
+const SESSION = {
+  staffIdleMs: 30 * 60_000,
+  staffMaxMs: 12 * 60 * 60_000,
+  customerIdleMs: 30 * 24 * 60 * 60_000,
+  activityKey: 'seylat_last_activity',
+};
+
+const STORAGE_KEYS = {
+  CART: 'seylat_cart_v2',
+  ACTIVE_ORDER: 'seylat_active_order_v2',
+};
+
+const isAdminPath = () => {
+  if (typeof window === 'undefined') return false;
+  const { pathname, hash } = window.location;
+  return pathname.startsWith('/admin') || hash.startsWith('#/admin') || hash === '#admin';
+};
+
+export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  // -------------------------------------------------------------
+  // Routing
+  // -------------------------------------------------------------
+  const [currentRoute, setCurrentRoute] = useState<string>(() => (isAdminPath() ? '/admin' : '/'));
+
+  const navigateTo = useCallback((route: string) => {
+    setCurrentRoute(route);
+    window.history.pushState(window.history.state, '', route === '/admin' ? '/admin' : '/');
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = () => setCurrentRoute(isAdminPath() ? '/admin' : '/');
+    window.addEventListener('popstate', handlePopState);
+    window.addEventListener('hashchange', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('hashchange', handlePopState);
+    };
+  }, []);
+
+  // -------------------------------------------------------------
+  // Toasts
+  // -------------------------------------------------------------
+  const [toasts, setToasts] = useState<Toast[]>([]);
+
+  const showToast = useCallback((message: string, type: ToastType = 'success') => {
+    const id = Date.now().toString() + Math.random().toString(36).substring(2, 5);
+    setToasts(prev => [...prev, { id, message, type }]);
+    setTimeout(() => setToasts(prev => prev.filter(t => t.id !== id)), type === 'alert' ? 5200 : 3200);
+  }, []);
+
+  const dismissToast = (id: string) => setToasts(prev => prev.filter(t => t.id !== id));
+
+  const runAction = useCallback(async <T,>(action: () => Promise<T>, successMessage?: string) => {
+    try {
+      const result = await action();
+      if (successMessage) showToast(successMessage);
+      return result;
+    } catch (err) {
+      console.error(err);
+      showToast(describeFirebaseError(err), 'alert');
+      return undefined;
+    }
+  }, [showToast]);
+
+  // -------------------------------------------------------------
+  // Session: Firebase Auth user + Firestore profile (role, status, permissions)
+  // -------------------------------------------------------------
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [authResolved, setAuthResolved] = useState(false);
+  const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileResolved, setProfileResolved] = useState(false);
+
+  useEffect(() => onAuthStateChanged(auth, user => {
+    setFirebaseUser(user);
+    setAuthResolved(true);
+  }), []);
+
+  // The profile is watched live, so a role, permission or deactivation change applies at once.
+  useEffect(() => {
+    setProfile(null);
+    if (!firebaseUser) {
+      setProfileResolved(true);
+      return;
+    }
+    setProfileResolved(false);
+    return onSnapshot(
+      doc(db, 'users', firebaseUser.uid),
+      { includeMetadataChanges: true },
+      snap => {
+        // Just after sign-up the profile exists only locally until the server saves it. Waiting for
+        // the saved copy keeps role-based reads from running before the database knows the role.
+        if (snap.metadata.hasPendingWrites) return;
+        const data = snap.exists() ? (snap.data() as UserProfile) : null;
+        if (data?.status === 'deactivated') {
+          showToast('This account has been deactivated. Please contact SEYLAT.', 'alert');
+          authService.signOutEverywhere();
+          return;
+        }
+        setProfile(data);
+        setProfileResolved(true);
+      },
+      err => {
+        console.error('Profile listener', err);
+        setProfileResolved(true);
+      }
+    );
+  }, [firebaseUser, showToast]);
+
+  const authReady = authResolved && profileResolved;
+  const isStaff = authService.isStaffRole(profile?.role);
+  const currentUser = profile?.role === 'customer' ? profile : null;
+  const staffUser = isStaff ? profile : null;
+  const isOwner = profile?.role === 'owner';
+  const can = useCallback(
+    (area: AdminPermission) => isOwner || (profile?.role === 'admin' && (profile.permissions ?? []).includes(area)),
+    [isOwner, profile]
+  );
+  const actor = useMemo(() => (profile ? { uid: profile.id, name: profile.name } : null), [profile]);
+
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
+  const openAuth = (mode: 'login' | 'register' = 'login') => {
+    setAuthModalMode(mode);
+    setIsAuthModalOpen(true);
+  };
+
+  const signIn = async (identifier: string, password: string) => {
+    const result = await authService.signInWithIdentifier(identifier, password);
+    showToast(`Welcome back${result?.name ? `, ${result.name.split(' ')[0]}` : ''}!`);
+    return result;
+  };
+
+  const registerCustomer = async (input: authService.CustomerRegistration) => {
+    const created = await authService.registerCustomer(input);
+    showToast(`Welcome to SEYLAT, ${created.name.split(' ')[0]}!`);
+    return created;
+  };
+
+  const signInStaffWithGoogle = async () => {
+    const result = await authService.signInStaffWithGoogle();
+    showToast(`Signed in as ${result.name}`);
+    return result;
+  };
+
+  const logout = async () => {
+    await authService.signOutEverywhere();
+    setActiveOrderId(null);
+    showToast('You have been signed out', 'info');
+  };
+
+  // -------------------------------------------------------------
+  // Store settings
+  // -------------------------------------------------------------
+  const [storeProfile, setStoreProfile] = useState<StoreProfile>(INITIAL_STORE_PROFILE);
+  const storeSymbolRef = useRef('₦');
+  storeSymbolRef.current = storeProfile.currencySymbol;
+
+  useEffect(() => onSnapshot(
+    doc(db, 'store', 'config'),
+    snap => {
+      // Until the owner saves settings once, the app shows the defaults that ship with it.
+      setStoreProfile(snap.exists() ? { ...INITIAL_STORE_PROFILE, ...(snap.data() as StoreProfile) } : INITIAL_STORE_PROFILE);
+    },
+    err => console.error('Store settings listener', err)
+  ), []);
+
+  const updateStoreProfile = async (updates: Partial<StoreProfile>) => {
+    const ok = await runAction(async () => {
+      const ref = doc(db, 'store', 'config');
+      const payload = { ...updates, updatedAt: nowIso() };
+      if (isOwner) await setDoc(ref, { ...storeProfile, ...payload }, { merge: true });
+      else await updateDoc(ref, payload);
+      return true;
+    }, 'Store settings saved');
+    return Boolean(ok);
+  };
+
+  // -------------------------------------------------------------
+  // Catalogue (one shared collection: the admin edits exactly what customers see)
+  // -------------------------------------------------------------
+  const [allProducts, setAllProducts] = useState<Product[]>([]);
+  const [productsLoaded, setProductsLoaded] = useState(false);
+
+  useEffect(() => onSnapshot(
+    collection(db, 'products'),
+    snapshot => {
+      setAllProducts(snapshot.docs.map(d => ({ ...(d.data() as Product), id: d.id })));
+      setProductsLoaded(true);
+    },
+    err => {
+      console.error('Products listener', err);
+      setProductsLoaded(true);
+    }
+  ), []);
+
+  // Customers see only products that are for sale: active, priced and in stock.
+  const products = useMemo(() => allProducts.filter(isProductForSale), [allProducts]);
+
+  const [savedCategories, setSavedCategories] = useState<Category[] | null>(null);
+  useEffect(() => onSnapshot(
+    collection(db, 'categories'),
+    snap => setSavedCategories(snap.empty ? null : snap.docs.map(d => ({ ...(d.data() as Category), id: d.id }))),
+    err => console.error('Categories listener', err)
+  ), []);
+  const categories = useMemo(
+    () => [...(savedCategories ?? DEFAULT_CATEGORIES)].sort((a, b) => a.order - b.order || a.label.localeCompare(b.label)),
+    [savedCategories]
+  );
+  const categoryLabel = useCallback(
+    (id: string) => categories.find(c => c.id === id)?.label ?? (id === UNCATEGORIZED || !id ? UNCATEGORIZED_LABEL : id),
+    [categories]
+  );
+  const productById = useMemo(() => new Map(allProducts.map(p => [p.id, p])), [allProducts]);
+
+  // -------------------------------------------------------------
+  // Cart: saved on the device, always priced from the live catalogue
+  // -------------------------------------------------------------
+  const [cartLines, setCartLines] = useState<CartItem[]>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.CART);
+      return saved ? (JSON.parse(saved) as CartItem[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.CART, JSON.stringify(cartLines));
+    } catch {
+      // Storage full or blocked; the cart still works for this visit.
+    }
+  }, [cartLines]);
+
+  // A price or stock change in the catalogue shows up in the cart straight away.
+  const cart = useMemo(
+    () => cartLines.map(line => ({ ...line, product: productById.get(line.product.id) ?? line.product })),
+    [cartLines, productById]
+  );
+
+  const addToCart = (product: Product, quantity = 1, instructions?: string) => {
+    const live = productById.get(product.id) ?? product;
+    if (!isProductAvailable(live)) {
+      showToast('Sorry, this item is out of stock', 'alert');
+      return;
+    }
+    const inCart = cartLines.find(l => l.product.id === live.id)?.quantity ?? 0;
+    const allowed = Math.min(quantity, live.stockCount - inCart);
+    if (allowed <= 0) {
+      showToast(`Only ${live.stockCount} × ${live.name} available`, 'alert');
+      return;
+    }
+    setCartLines(prev => {
+      const existing = prev.find(item => item.product.id === live.id);
+      if (existing) {
+        return prev.map(item =>
+          item.product.id === live.id
+            ? { ...item, product: live, quantity: item.quantity + allowed, specialInstructions: instructions || item.specialInstructions }
+            : item
+        );
+      }
+      return [...prev, { product: live, quantity: allowed, ...(instructions ? { specialInstructions: instructions } : {}) }];
+    });
+    showToast(
+      allowed < quantity
+        ? `Added ${allowed}× ${live.name} — that is all we have in stock`
+        : `Added ${allowed}× ${live.name} to your cart`,
+      allowed < quantity ? 'info' : 'success'
+    );
+  };
+
+  const removeFromCart = (productId: string) => setCartLines(prev => prev.filter(item => item.product.id !== productId));
+
+  const updateCartQuantity = (productId: string, quantity: number) => {
+    if (quantity <= 0) {
+      removeFromCart(productId);
+      return;
+    }
+    const live = productById.get(productId);
+    if (live && quantity > live.stockCount) {
+      showToast(`Only ${live.stockCount} × ${live.name} available`, 'alert');
+      quantity = live.stockCount;
+      if (quantity <= 0) return;
+    }
+    setCartLines(prev => prev.map(item => (item.product.id === productId ? { ...item, quantity } : item)));
+  };
+
+  const clearCart = () => setCartLines([]);
+
+  const cartCount = cart.reduce((acc, item) => acc + item.quantity, 0);
+  const cartSubtotal = cart.reduce((acc, item) => acc + item.product.price * item.quantity, 0);
+
+  // -------------------------------------------------------------
+  // Orders: customers read their own; staff with order access read all
+  // -------------------------------------------------------------
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersLoaded, setOrdersLoaded] = useState(false);
+  const [activeOrderId, setActiveOrderIdState] = useState<string | null>(() => localStorage.getItem(STORAGE_KEYS.ACTIVE_ORDER));
+  const setActiveOrderId = (id: string | null) => {
+    setActiveOrderIdState(id);
+    try {
+      if (id) localStorage.setItem(STORAGE_KEYS.ACTIVE_ORDER, id);
+      else localStorage.removeItem(STORAGE_KEYS.ACTIVE_ORDER);
+    } catch {
+      // ignore
+    }
+  };
+
+  const staffSeesAllOrders = isStaff && (can('orders') || can('payments') || can('discounts') || can('reports') || can('customers'));
+  const profileId = profile?.id;
+
+  // A customer's own account discount (only they and discount staff can read it).
+  const [myDiscount, setMyDiscount] = useState<CustomerDiscount | null>(null);
+  const customerId = currentUser?.id;
+  useEffect(() => {
+    setMyDiscount(null);
+    if (!customerId) return;
+    return onSnapshot(
+      doc(db, 'customerDiscounts', customerId),
+      snap => setMyDiscount(snap.exists() ? (snap.data() as CustomerDiscount) : null),
+      () => setMyDiscount(null)
+    );
+  }, [customerId]);
+
+  // Customers get an in-app notification whenever their order or payment moves on.
+  const lastSeenOrders = useRef<Map<string, Order> | null>(null);
+  useEffect(() => {
+    lastSeenOrders.current = null;
+    setOrders([]);
+    setOrdersLoaded(false);
+    if (!profileId) {
+      setOrdersLoaded(true);
+      return;
+    }
+    const source = staffSeesAllOrders
+      ? collection(db, 'orders')
+      : query(collection(db, 'orders'), where('customerId', '==', profileId));
+    return onSnapshot(
+      source,
+      snapshot => {
+        const loaded = snapshot.docs.map(d => normalizeOrder(d.data(), d.id));
+        loaded.sort((a, b) => toTime(b.createdAt) - toTime(a.createdAt));
+        if (!staffSeesAllOrders) {
+          const seen = lastSeenOrders.current;
+          if (seen) {
+            for (const o of loaded) {
+              const prev = seen.get(o.id);
+              const notice = prev ? customerOrderNotice(prev, o, storeSymbolRef.current) : null;
+              if (notice) showToast(notice, o.paymentStatus === 'rejected' || o.status === 'cancelled' ? 'alert' : 'info');
+            }
+          }
+          lastSeenOrders.current = new Map(loaded.map(o => [o.id, o]));
+        }
+        setOrders(loaded);
+        setOrdersLoaded(true);
+      },
+      err => {
+        console.error('Orders listener', err);
+        setOrdersLoaded(true);
+      }
+    );
+  }, [profileId, staffSeesAllOrders]);
+
+  const activeOrder = orders.find(o => o.id === activeOrderId) ?? orders.find(o => o.status !== 'delivered' && o.status !== 'cancelled');
+
+  const placeOrder = async (address: DeliveryAddress, paymentMethod: PaymentMethod, tip: number) => {
+    if (!currentUser) {
+      openAuth('login');
+      showToast('Please log in or create an account to place your order', 'info');
+      return null;
+    }
+    const order = await runAction(() => ops.placeOrder({
+      customer: currentUser,
+      cart,
+      products: allProducts,
+      store: storeProfile,
+      address,
+      paymentMethod,
+      tip,
+    }));
+    if (!order) return null;
+    setActiveOrderId(order.id);
+    clearCart();
+    setActiveTab('tracking');
+    showToast(`Order ${order.orderNumber} received. We'll review your address, add the transportation cost and send your invoice.`);
+    return order;
+  };
+
+  // -------------------------------------------------------------
+  // Customer profile and addresses (saved to Firestore)
+  // -------------------------------------------------------------
+  const updateCustomerProfile: AppContextType['updateCustomerProfile'] = async (updates, successMessage = 'Profile updated') => {
+    if (!profile) return false;
+    const ok = await runAction(async () => {
+      if (updates.phone !== undefined && updates.phone !== profile.phone) {
+        await authService.movePhoneAlias(profile.phone, updates.phone, profile.id, profile.authEmail);
+      }
+      await updateDoc(doc(db, 'users', profile.id), JSON.parse(JSON.stringify({ ...updates, updatedAt: nowIso() })));
+      return true;
+    }, successMessage);
+    return Boolean(ok);
+  };
+
+  const addSavedAddress = async (address: DeliveryAddress) => {
+    if (!profile) return;
+    const withId: DeliveryAddress = {
+      ...address,
+      id: address.id || `addr-${Date.now()}`,
+      isDefault: profile.savedAddresses.length === 0 ? true : Boolean(address.isDefault),
+    };
+    const next = (withId.isDefault ? profile.savedAddresses.map(a => ({ ...a, isDefault: false })) : [...profile.savedAddresses]);
+    next.push(withId);
+    await updateCustomerProfile({ savedAddresses: next }, 'Delivery address saved');
+  };
+
+  const updateSavedAddress = async (address: DeliveryAddress) => {
+    if (!profile || !address.id) return;
+    let next = profile.savedAddresses.map(a => (a.id === address.id ? { ...a, ...address } : a));
+    if (address.isDefault) next = next.map(a => ({ ...a, isDefault: a.id === address.id }));
+    if (!next.some(a => a.isDefault) && next.length) next[0] = { ...next[0], isDefault: true };
+    await updateCustomerProfile({ savedAddresses: next }, 'Delivery address updated');
+  };
+
+  const deleteSavedAddress = async (addressId: string) => {
+    if (!profile) return;
+    const next = profile.savedAddresses.filter(a => a.id !== addressId);
+    if (next.length > 0 && !next.some(a => a.isDefault)) next[0] = { ...next[0], isDefault: true };
+    await updateCustomerProfile({ savedAddresses: next }, 'Address removed');
+  };
+
+  const setDefaultAddress = async (addressId: string) => {
+    if (!profile) return;
+    await updateCustomerProfile(
+      { savedAddresses: profile.savedAddresses.map(a => ({ ...a, isDefault: a.id === addressId })) },
+      'Default address updated'
+    );
+  };
+
+  // -------------------------------------------------------------
+  // Customer tabs, with browser/device back-button support
+  // -------------------------------------------------------------
+  // "View my order" links in customer emails: /?order=<id> opens that order's tracking screen.
+  const [emailOrderLink] = useState<string | null>(() =>
+    window.location.pathname.startsWith('/admin') ? null : new URLSearchParams(window.location.search).get('order')
+  );
+  const [activeTab, setActiveTab] = useState<AppTab>(emailOrderLink ? 'tracking' : 'shop');
+  const isRestoringTabFromHistory = useRef(false);
+
+  useEffect(() => {
+    if (!emailOrderLink) return;
+    setActiveOrderId(emailOrderLink);
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.hash);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emailOrderLink]);
+
+  useEffect(() => {
+    // The order is only readable by its owner, so ask a signed-out visitor to log in first.
+    if (emailOrderLink && authReady && !firebaseUser) openAuth('login');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [emailOrderLink, authReady]);
+
+  useEffect(() => {
+    const initialState = window.history.state;
+    window.history.replaceState({ ...(initialState ?? {}), tab: activeTab }, '');
+
+    const handleTabPopState = (event: PopStateEvent) => {
+      const tab = event.state?.tab as AppTab | undefined;
+      if (tab && APP_TABS.includes(tab)) {
+        isRestoringTabFromHistory.current = true;
+        setActiveTab(tab);
+      }
+    };
+    window.addEventListener('popstate', handleTabPopState);
+    return () => window.removeEventListener('popstate', handleTabPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (isRestoringTabFromHistory.current) {
+      isRestoringTabFromHistory.current = false;
+      return;
+    }
+    if (window.history.state?.tab !== activeTab) {
+      window.history.pushState({ tab: activeTab }, '');
+    }
+  }, [activeTab]);
+
+  const isCartOpen = activeTab === 'cart';
+  const setIsCartOpen = (open: boolean) => {
+    if (open) setActiveTab('cart');
+    else setActiveTab(prev => (prev === 'cart' ? 'shop' : prev));
+  };
+
+  const isAccountDrawerOpen = activeTab === 'account';
+  const setIsAccountDrawerOpen = (open: boolean) => {
+    if (open) setActiveTab('account');
+    else setActiveTab(prev => (prev === 'account' ? 'shop' : prev));
+  };
+  const [activeCategory, setActiveCategory] = useState<ProductCategory>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+
+  // -------------------------------------------------------------
+  // Device frame (desktop preview of the phone app)
+  // -------------------------------------------------------------
+  const [viewMode, setViewMode] = useState<'responsive' | 'mobile-frame'>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 768 ? 'responsive' : 'mobile-frame'
+  );
+  const [deviceType, setDeviceType] = useState<'iphone' | 'android'>('iphone');
+
+  // -------------------------------------------------------------
+  // Signing out (with confirmation) and automatic session expiry
+  // -------------------------------------------------------------
+  const [signOutRequest, setSignOutRequest] = useState<'logout' | 'switch' | null>(null);
+  const requestSignOut = useCallback((mode: 'logout' | 'switch' = 'logout') => setSignOutRequest(mode), []);
+  const cancelSignOut = useCallback(() => setSignOutRequest(null), []);
+
+  /**
+   * Ends the session on this device. Only the sign-in is cleared: the account, its orders and
+   * addresses stay in the database, and the cart stays on this device.
+   */
+  const confirmSignOut = async () => {
+    const wasStaff = isStaff;
+    setSignOutRequest(null);
+    await logout();
+    // Customers land on the login screen; staff on /admin see the admin login automatically.
+    if (!wasStaff || currentRoute !== '/admin') {
+      setActiveTab('account');
+      openAuth('login');
+    }
+  };
+
+  useEffect(() => {
+    if (!firebaseUser || !profile) return;
+    const staff = authService.isStaffRole(profile.role);
+    const idleLimit = staff ? SESSION.staffIdleMs : SESSION.customerIdleMs;
+    const signedInAt = toTime(firebaseUser.metadata.lastSignInTime ?? '') || Date.now();
+    let lastWrite = 0;
+
+    const touch = () => {
+      const now = Date.now();
+      if (now - lastWrite < 15_000) return;
+      lastWrite = now;
+      localStorage.setItem(SESSION.activityKey, String(now));
+    };
+    const lastActivity = () => Math.max(Number(localStorage.getItem(SESSION.activityKey)) || 0, signedInAt);
+
+    const check = () => {
+      const now = Date.now();
+      const idle = now - lastActivity();
+      const tooLong = staff && now - signedInAt > SESSION.staffMaxMs;
+      if (idle > idleLimit || tooLong) {
+        const why = tooLong ? '12 hours' : staff ? '30 minutes without activity' : '30 days without activity';
+        localStorage.removeItem(SESSION.activityKey);
+        authService.signOutEverywhere().then(() => showToast(`For your security you were signed out after ${why}. Please sign in again.`, 'info'));
+      }
+    };
+
+    check();
+    touch();
+    const events = ['pointerdown', 'keydown', 'scroll', 'touchstart'] as const;
+    events.forEach(e => window.addEventListener(e, touch, { passive: true }));
+    const onVisible = () => document.visibilityState === 'visible' && check();
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(check, 30_000);
+    return () => {
+      events.forEach(e => window.removeEventListener(e, touch));
+      document.removeEventListener('visibilitychange', onVisible);
+      window.clearInterval(timer);
+    };
+  }, [firebaseUser, profile?.id, profile?.role, showToast]);
+
+  return (
+    <AppContext.Provider
+      value={{
+        currentRoute,
+        navigateTo,
+        authReady,
+        profile,
+        currentUser,
+        staffUser,
+        isOwner,
+        can,
+        actor,
+        myDiscount,
+        signIn,
+        registerCustomer,
+        signInStaffWithGoogle,
+        requestPasswordReset: authService.requestPasswordReset,
+        changePassword: authService.changePassword,
+        logout,
+        requestSignOut,
+        signOutRequest,
+        cancelSignOut,
+        confirmSignOut,
+        updateCustomerProfile,
+        addSavedAddress,
+        updateSavedAddress,
+        deleteSavedAddress,
+        setDefaultAddress,
+        isAuthModalOpen,
+        setIsAuthModalOpen,
+        authModalMode,
+        setAuthModalMode,
+        openAuth,
+        isAccountDrawerOpen,
+        setIsAccountDrawerOpen,
+        storeProfile,
+        updateStoreProfile,
+        allProducts,
+        categories,
+        categoriesSaved: savedCategories !== null,
+        categoryLabel,
+        products,
+        productsLoaded,
+        cart,
+        cartCount,
+        cartSubtotal,
+        addToCart,
+        updateCartQuantity,
+        removeFromCart,
+        clearCart,
+        isCartOpen,
+        setIsCartOpen,
+        orders,
+        ordersLoaded,
+        activeOrderId,
+        setActiveOrderId,
+        activeOrder,
+        placeOrder,
+        activeTab,
+        setActiveTab,
+        activeCategory,
+        setActiveCategory,
+        searchQuery,
+        setSearchQuery,
+        selectedProduct,
+        setSelectedProduct,
+        viewMode,
+        setViewMode,
+        deviceType,
+        setDeviceType,
+        toasts,
+        showToast,
+        dismissToast,
+        runAction,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  );
+};
+
+export { ALL_ADMIN_PERMISSIONS };
+
+export const useApp = () => {
+  const context = useContext(AppContext);
+  if (!context) {
+    throw new Error('useApp must be used within an AppProvider');
+  }
+  return context;
+};

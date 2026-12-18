@@ -1,0 +1,7 @@
+{
+  "name": "DropCraft - Mobile Goods Delivery & Merchant Hub",
+  "description": "On-demand local goods delivery app and mobile seller storefront with live courier tracking, inventory manager, and checkout.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+
