@@ -5,6 +5,8 @@ import { isProductAvailable } from '../../utils/format';
 import { accountDiscountLine, orderLineLabel } from '../../utils/discounts';
 import { CheckoutModal } from './CheckoutModal';
 import { QuantityInput } from '../../components/QuantityInput';
+import { ProductImage } from '../../components/ProductImage';
+import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 /** Cart tab: items in the delivery bag, charges, and the way into checkout. */
 export const CartView: React.FC = () => {
@@ -74,7 +76,7 @@ export const CartView: React.FC = () => {
                   key={item.product.id}
                   className="p-3 bg-white rounded-xl border border-slate-200/90 flex gap-3 items-start"
                 >
-                  <img
+                  <ProductImage
                     src={item.product.imageUrl}
                     alt={item.product.name}
                     referrerPolicy="no-referrer"
@@ -95,7 +97,7 @@ export const CartView: React.FC = () => {
                     </div>
 
                     <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                      {storeProfile.currencySymbol}{item.product.price.toLocaleString()} each
+                      {storeProfile.currencySymbol}{item.product.price.toLocaleString()} per {wholesaleUnitOf(item.product).toLowerCase()}
                     </p>
 
                     {!isProductAvailable(item.product) ? (

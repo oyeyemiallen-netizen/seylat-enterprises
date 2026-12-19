@@ -5,6 +5,7 @@ import { ProductDetailSheet } from './ProductDetailSheet';
 import { useShopCategories } from './useShopCategories';
 import { ProductCategory } from '../../types';
 import { ChevronLeft, ChevronRight, LayoutGrid } from 'lucide-react';
+import { ProductImage } from '../../components/ProductImage';
 
 /** Categories tab: every product category, then the products inside the chosen one. */
 export const CategoriesView: React.FC = () => {
@@ -105,7 +106,7 @@ export const CategoriesView: React.FC = () => {
                       className="group relative w-full aspect-[4/3] rounded-2xl overflow-hidden bg-emerald-900 text-left shadow-sm ring-1 ring-emerald-950/10 transition-transform active:scale-[0.98]"
                     >
                       {cover && (
-                        <img
+                        <ProductImage crop
                           src={cover}
                           alt=""
                           referrerPolicy="no-referrer"

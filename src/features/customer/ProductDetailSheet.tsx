@@ -3,6 +3,8 @@ import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { X, Clock, Plus, Minus, ShieldCheck, HeartHandshake } from 'lucide-react';
 import { QuantityInput } from '../../components/QuantityInput';
+import { ProductImage } from '../../components/ProductImage';
+import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 interface ProductDetailSheetProps {
   product: Product;
@@ -49,7 +51,7 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
           {/* Image */}
           <div className="relative aspect-[16/10] bg-slate-100 overflow-hidden">
             {!imageError ? (
-              <img
+              <ProductImage
                 src={product.imageUrl}
                 alt={product.name}
                 referrerPolicy="no-referrer"
@@ -78,7 +80,7 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
                 <span>{product.prepTimeMinutes} mins preparation</span>
               </span>
               <span aria-hidden="true">·</span>
-              <span>{product.unit}</span>
+              <span>Sold per {wholesaleUnitOf(product).toLowerCase()}</span>
             </div>
 
             <h2 className="text-xl sm:text-2xl font-bold text-slate-900 font-display">
@@ -89,6 +91,7 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
               <span className="text-2xl font-extrabold text-slate-900 tabular-nums">
                 {storeProfile.currencySymbol}{product.price.toLocaleString()}
               </span>
+              <span className="text-sm font-semibold text-slate-500">per {wholesaleUnitOf(product).toLowerCase()}</span>
             </div>
 
             <p className="mt-4 text-sm text-slate-600 leading-relaxed">

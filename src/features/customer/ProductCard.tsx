@@ -3,6 +3,8 @@ import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { Plus, Minus, Clock, PackageCheck } from 'lucide-react';
 import { QuantityInput } from '../../components/QuantityInput';
+import { ProductImage } from '../../components/ProductImage';
+import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 interface ProductCardProps {
   product: Product;
@@ -26,7 +28,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
       {/* Product Image Slot */}
       <div className="relative aspect-[4/3] bg-slate-100 overflow-hidden shrink-0">
         {!imageError ? (
-          <img
+          <ProductImage
             src={product.imageUrl}
             alt={product.name}
             referrerPolicy="no-referrer"
@@ -104,8 +106,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
                 {storeProfile.currencySymbol}{product.price.toLocaleString()}
               </span>
             </div>
-            <span className="text-[11px] text-slate-400 block truncate">
-              {product.unit}
+            <span className="text-[11px] text-slate-500 block truncate font-semibold">
+              per {wholesaleUnitOf(product).toLowerCase()}
             </span>
           </div>
 

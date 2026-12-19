@@ -1,5 +1,6 @@
 import { arrayUnion, collection, deleteDoc, doc, getDoc, runTransaction, writeBatch, setDoc, DocumentReference, WriteBatch } from 'firebase/firestore';
 import { db } from './firebase';
+import { guessWholesaleUnit } from '../utils/wholesaleUnits';
 import {
   CartItem,
   Courier,
@@ -870,15 +871,6 @@ export async function moveCategory(id: string, direction: -1 | 1, current: Categ
   await batch.commit();
 }
 
-/** Sets the retail / wholesale classification of many products at once (in batches). */
-export async function setProductsSaleType(productIds: string[], saleType: Product['saleType']): Promise<void> {
-  const at = nowIso();
-  for (let i = 0; i < productIds.length; i += 400) {
-    const batch = writeBatch(db);
-    for (const id of productIds.slice(i, i + 400)) batch.update(doc(db, 'products', id), { saleType, updatedAt: at });
-    await batch.commit();
-  }
-}
 
 /** Puts products into a category (in batches, so hundreds of products can be moved at once). */
 export async function moveProductsToCategory(productIds: string[], categoryId: string): Promise<void> {
@@ -973,7 +965,7 @@ export async function importProducts(plan: ImportPlan, actor: Actor, source = 'q
         category: UNCATEGORIZED,
         price: priced ? Math.round(row.regularPrice!) : 0,
         description: '',
-        unit: '1 unit',
+        unit: guessWholesaleUnit(row.name).unit,
         imageUrl: IMPORT_PLACEHOLDER_IMAGE,
         inStock: false,
         stockCount: 0,

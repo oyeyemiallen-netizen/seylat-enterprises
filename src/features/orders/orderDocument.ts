@@ -2,6 +2,7 @@ import { Order, StoreProfile } from '../../types';
 import { bankDetails } from '../../utils/bankDetails';
 import { orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../utils/discounts';
 import { amountReceived, formatDateTime, formatMoney, outstandingBalance, PAYMENT_METHOD_LABELS } from '../../utils/format';
+import { isWholesaleUnit } from '../../utils/wholesaleUnits';
 
 export type OrderDocumentKind = 'invoice' | 'receipt';
 
@@ -37,7 +38,7 @@ export function buildOrderDocument(order: Order, kind: OrderDocumentKind, store:
     const off = order.items.findIndex(x => x.product.id === i.product.id) === k ? productDiscount(order, i.product.id) : 0;
     return `
     <tr>
-      <td>${esc(i.product.name)}${i.product.unit ? `<div class="muted">${esc(i.product.unit)}</div>` : ''}</td>
+      <td>${esc(i.product.name)}${isWholesaleUnit(i.product.unit) ? `<div class="muted">Per ${esc(i.product.unit.toLowerCase())}</div>` : ''}</td>
       <td class="num">${i.quantity}</td>
       <td class="num">${m(i.product.price)}</td>
       <td class="num">${off > 0 ? `<s class="muted">${m(value)}</s><div class="muted">−${m(off)} discount</div><strong>${m(value - off)}</strong>` : m(value)}</td>

@@ -26,7 +26,10 @@ export interface Product {
   /** SP (Selling Price): the only product price. What customers see and pay. 0 with needsPrice means not set yet. */
   price: number;
   description: string;
-  unit: string; // e.g. "500g loaf", "12 oz bottle", "1 box"
+  /** Wholesale unit the product is sold in, one of WHOLESALE_UNITS (Carton, Bag, Pack…). SEYLAT sells wholesale only. */
+  unit: string;
+  /** When staff last confirmed the wholesale unit in the product editor. Missing on units filled in by the wholesale migration. */
+  unitCheckedAt?: string;
   imageUrl: string;
   inStock: boolean;
   stockCount: number;
@@ -46,14 +49,7 @@ export interface Product {
   needsPrice?: boolean;
   /** Where the product came from, e.g. "qb-pos-import" for the QuickBooks POS spreadsheet. */
   source?: string;
-  /** Staff classification: sold retail, wholesale (cartons, bulk) or both. Missing means retail. Admin-only for now. */
-  saleType?: ProductSaleType;
 }
-
-export type ProductSaleType = 'retail' | 'wholesale' | 'both';
-export const SALE_TYPE_LABELS: Record<ProductSaleType, string> = { retail: 'Retail', wholesale: 'Wholesale', both: 'Retail & wholesale' };
-/** A product's classification; products saved before it existed count as retail. */
-export const saleTypeOf = (p: Pick<Product, 'saleType'>): ProductSaleType => p.saleType ?? 'retail';
 
 export interface CartItem {
   /** Snapshot of the product. In an order this keeps the price agreed at checkout. */

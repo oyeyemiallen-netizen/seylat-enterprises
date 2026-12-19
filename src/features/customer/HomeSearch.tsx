@@ -5,6 +5,7 @@ import { useApp } from '../../context/AppContext';
 import { isLowStock, isProductAvailable } from '../../utils/format';
 import { searchProducts } from './productSearch';
 import { QuantityInput } from '../../components/QuantityInput';
+import { ProductImage } from '../../components/ProductImage';
 
 const DEBOUNCE_MS = 220;
 
@@ -178,7 +179,7 @@ const SearchResultRow: React.FC<{ product: Product; onOpen: () => void }> = ({ p
       >
         <div className="relative w-[68px] h-[68px] shrink-0 rounded-xl overflow-hidden bg-slate-100">
           {!imageError ? (
-            <img
+            <ProductImage
               src={product.imageUrl}
               alt=""
               loading="lazy"

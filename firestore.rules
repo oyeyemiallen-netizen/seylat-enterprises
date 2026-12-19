@@ -224,6 +224,21 @@ service cloud.firestore {
       allow delete: if can('products');
     }
 
+    // Product photos uploaded by staff (compressed JPEG kept as a data URL, one document per product).
+    // Anyone can view a photo; only staff with products access can upload, replace or delete one.
+    match /productImages/{productId} {
+      allow get: if true;
+      allow list: if can('products');
+      allow create, update: if isValidId(productId) && can('products')
+        && incoming().keys().hasOnly(['id', 'productId', 'dataUrl', 'contentType', 'width', 'height', 'bytes', 'updatedAt', 'updatedBy', 'updatedByName'])
+        && incoming().id == productId && incoming().productId == productId
+        && incoming().contentType == 'image/jpeg'
+        && incoming().dataUrl is string && incoming().dataUrl.size() <= 950000
+        && incoming().dataUrl.split(',')[0] == 'data:image/jpeg;base64'
+        && incoming().updatedBy == request.auth.uid;
+      allow delete: if can('products');
+    }
+
     // Product categories: public to read, edited by staff with products access.
     match /categories/{categoryId} {
       allow get, list: if true;

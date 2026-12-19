@@ -6,6 +6,7 @@ import { formatMoney, isProductForSale } from '../../../utils/format';
 import { moveCategory, saveProductChanges } from '../../../services/operations';
 import { compressImage } from '../../merchant/ProductEditorModal';
 import { Btn, Card, SearchInput, SectionHeader } from './ui';
+import { ProductImage } from '../../../components/ProductImage';
 
 /**
  * Homepage management: what customers see first on the shop's Home tab. It edits the same data the
@@ -111,7 +112,7 @@ const FeaturedProducts: React.FC = () => {
 
   const row = (p: Product, action: React.ReactNode) => (
     <div key={p.id} className="py-2 flex items-center gap-3">
-      <img src={p.imageUrl} alt="" className="w-10 h-10 rounded-lg object-cover bg-slate-100 shrink-0" />
+      <ProductImage src={p.imageUrl} alt="" className="w-10 h-10 rounded-lg object-cover bg-slate-100 shrink-0" />
       <div className="flex-1 min-w-0">
         <p className="text-sm font-semibold text-slate-900 truncate">{p.name}</p>
         <p className="text-[11px] text-slate-500">{formatMoney(p.price, sym)}{!isProductForSale(p) ? ' · not on sale (customers will not see it)' : ''}</p>

@@ -1,9 +1,14 @@
 import React, { useState, useRef } from 'react';
-import { Product, ProductCategory, ProductSaleType, SALE_TYPE_LABELS, saleTypeOf, UNCATEGORIZED } from '../../types';
+import { Product, ProductCategory, UNCATEGORIZED } from '../../types';
+import { guessWholesaleUnit, isWholesaleUnit, WHOLESALE_UNITS, WholesaleUnit } from '../../utils/wholesaleUnits';
 import { UNCATEGORIZED_LABEL } from '../../data/categories';
 import { useApp } from '../../context/AppContext';
-import { X, Upload, Sparkles, Check, Image as ImageIcon, Plus, Zap, Loader2 } from 'lucide-react';
+import { X, Upload, Sparkles, Check, Image as ImageIcon, Plus, Zap, Loader2, Trash2, RefreshCw, Undo2 } from 'lucide-react';
 import { createProduct, saveProductChanges } from '../../services/operations';
+import {
+  ACCEPT_ATTRIBUTE, deleteStoredImage, isPlaceholderImage, isStoredImage, PLACEHOLDER_IMAGE, prepareProductImage, PreparedImage, storeProductImage,
+} from '../../services/productImages';
+import { ProductImage } from '../../components/ProductImage';
 
 /** Shrinks a photo so it fits comfortably inside a Firestore document (limit 1 MB). */
 export function compressImage(file: File, maxSide = 900, quality = 0.78): Promise<string> {
@@ -43,7 +48,7 @@ const QUICK_STARTER_TEMPLATES: Array<{
   name: string;
   category: ProductCategory;
   price: string;
-  unit: string;
+  unit: WholesaleUnit;
   description: string;
   prepTimeMinutes: string;
   stockCount: string;
@@ -54,7 +59,7 @@ const QUICK_STARTER_TEMPLATES: Array<{
     name: 'Minimie Chinchin (44g Pocket Pack)',
     category: 'snacks',
     price: '150',
-    unit: '44g pack',
+    unit: 'Carton',
     description: 'Iconic crunchy spiced golden snack bites. Signature Nigerian party crunch.',
     prepTimeMinutes: '1',
     stockCount: '50',
@@ -65,7 +70,7 @@ const QUICK_STARTER_TEMPLATES: Array<{
     name: 'Indomie Bellefull (Chicken Flavour)',
     category: 'noodles',
     price: '450',
-    unit: '280g mega pack',
+    unit: 'Carton',
     description: 'Double-sized hunger buster noodles crafted for heavy appetites with aromatic chicken broth.',
     prepTimeMinutes: '3',
     stockCount: '40',
@@ -76,7 +81,7 @@ const QUICK_STARTER_TEMPLATES: Array<{
     name: 'Checkers Custard Powder (Vanilla 2kg Tub)',
     category: 'provisions',
     price: '4200',
-    unit: '2kg family tub',
+    unit: 'Carton',
     description: 'Smooth lump-free vanilla custard powder enriched with 4 essential vitamins.',
     prepTimeMinutes: '2',
     stockCount: '16',
@@ -87,7 +92,7 @@ const QUICK_STARTER_TEMPLATES: Array<{
     name: 'Beloxxi Cream Crackers (60g Double)',
     category: 'biscuits',
     price: '180',
-    unit: '60g pack (6 biscuits)',
+    unit: 'Carton',
     description: 'Flaky layered golden oven-baked cream crackers. Perfect companion for hot tea.',
     prepTimeMinutes: '1',
     stockCount: '60',
@@ -109,37 +114,37 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
   // SP (Selling Price) is the only price. Empty means not confirmed yet: saved, but hidden from customers.
   const unpriced = Boolean(productToEdit && (productToEdit.needsPrice || productToEdit.price <= 0));
   const [price, setPrice] = useState(!productToEdit || unpriced ? '' : String(productToEdit.price));
-  const [unit, setUnit] = useState(productToEdit?.unit || '1 unit / pack');
+  // Wholesale only: the unit is picked from WHOLESALE_UNITS. Older records get the unit their name points to.
+  const [unit, setUnit] = useState<WholesaleUnit>(isWholesaleUnit(productToEdit?.unit) ? productToEdit!.unit as WholesaleUnit : guessWholesaleUnit(productToEdit?.name ?? '').unit);
   const [description, setDescription] = useState(productToEdit?.description || '');
   const [prepTimeMinutes, setPrepTimeMinutes] = useState(productToEdit?.prepTimeMinutes?.toString() || '5');
   const [stockCount, setStockCount] = useState(productToEdit?.stockCount?.toString() ?? '0');
   const [inStock, setInStock] = useState(productToEdit ? productToEdit.inStock : true);
   const [badge, setBadge] = useState(productToEdit?.badge || '');
   const [featured, setFeatured] = useState(productToEdit?.featured || false);
-  const [saleType, setSaleType] = useState<ProductSaleType>(productToEdit ? saleTypeOf(productToEdit) : 'retail');
-  const [imageUrl, setImageUrl] = useState(productToEdit?.imageUrl || PRESET_IMAGES[0].url);
+  const originalImage = productToEdit?.imageUrl || PLACEHOLDER_IMAGE;
+  const [imageUrl, setImageUrl] = useState(productToEdit?.imageUrl || PLACEHOLDER_IMAGE);
+  // A photo picked from the device, compressed and shown as a preview; uploaded only when the product is saved.
+  const [pendingImage, setPendingImage] = useState<PreparedImage | null>(null);
+  const [preparing, setPreparing] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  // Handle local image file upload
+  // Handle local image file upload (gallery, camera or computer files)
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ''; // picking the same file again still works
     if (!file) return;
-
-    if (!file.type.startsWith('image/')) {
-      setUploadError('Please choose an image file (PNG, JPG, WebP).');
-      return;
-    }
-
-    if (file.size > 15 * 1024 * 1024) {
-      setUploadError('Image size is too large (max 15MB).');
-      return;
-    }
-
     setUploadError(null);
-    compressImage(file)
-      .then(setImageUrl)
-      .catch(err => setUploadError(err.message));
+    setPreparing(true);
+    prepareProductImage(file)
+      .then(img => setPendingImage(img))
+      .catch(err => setUploadError(err.message))
+      .finally(() => setPreparing(false));
   };
+  const removeImage = () => { setPendingImage(null); setImageUrl(PLACEHOLDER_IMAGE); };
+  const undoImage = () => { setPendingImage(null); setImageUrl(originalImage); };
+  const imageChanged = Boolean(pendingImage) || imageUrl !== originalImage;
+  const hasImage = Boolean(pendingImage) || !isPlaceholderImage(imageUrl);
 
   const handleApplyTemplate = (tpl: typeof QUICK_STARTER_TEMPLATES[0]) => {
     setName(tpl.name);
@@ -150,6 +155,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
     setPrepTimeMinutes(tpl.prepTimeMinutes);
     setStockCount(tpl.stockCount);
     setBadge(tpl.badge);
+    setPendingImage(null);
     setImageUrl(tpl.imageUrl);
     setInStock(true);
   };
@@ -179,49 +185,56 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
 
     setSaving(true);
     let ok: boolean | undefined;
+    /** Uploads a newly picked photo (if any) and returns what the product's imageUrl should be. */
+    const finalImage = async (productId: string) => (pendingImage ? storeProductImage(productId, pendingImage, actor) : imageUrl);
+    /** The old uploaded photo is deleted once the product no longer uses it. */
+    const cleanUp = async (productId: string, saved: string) => {
+      if (isStoredImage(originalImage) && !isStoredImage(saved)) await deleteStoredImage(productId);
+    };
     if (productToEdit) {
       ok = await runAction(async () => {
+        const savedImage = await finalImage(productToEdit.id);
         await saveProductChanges(productToEdit.id, {
         name: name.trim(),
         brand: brand.trim() || undefined,
         category,
         price: parsedPrice,
         needsPrice: noPrice,
-        unit: unit.trim(),
+        unit,
+        unitCheckedAt: new Date().toISOString(),
         description: description.trim(),
         prepTimeMinutes: parsedPrepTime,
         stockCount: parsedStock,
         inStock: isAvailable,
         badge: badge.trim() || undefined,
         featured,
-        imageUrl,
+        imageUrl: savedImage,
         active,
         lowStockThreshold: parsedThreshold,
-        // Products saved before the classification existed stay unset unless it is changed.
-        ...(productToEdit.saleType || saleType !== 'retail' ? { saleType } : {}),
         }, actor);
+        await cleanUp(productToEdit.id, savedImage);
         return true;
-      }, 'Product saved');
+      }, pendingImage ? 'Product saved with its new image' : 'Product saved');
     } else {
       const baseId = 'prod-' + name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
       const id = allProducts.some(p => p.id === baseId) ? `${baseId}-${Date.now().toString(36)}` : baseId;
-      ok = await runAction(() => createProduct({
+      ok = await runAction(async () => createProduct({
         id,
         name: name.trim(),
         ...(brand.trim() ? { brand: brand.trim() } : {}),
         category,
         price: parsedPrice,
         ...(noPrice ? { needsPrice: true } : {}),
-        unit: unit.trim(),
+        unit,
+        unitCheckedAt: new Date().toISOString(),
         description: description.trim(),
         prepTimeMinutes: parsedPrepTime,
         stockCount: parsedStock,
         inStock: isAvailable,
         badge: badge.trim() || undefined,
         featured,
-        imageUrl,
+        imageUrl: await finalImage(id),
         active,
-        saleType,
         ...(parsedThreshold !== undefined ? { lowStockThreshold: parsedThreshold } : {}),
       }, actor).then(() => true), 'Product added to catalogue');
     }
@@ -324,16 +337,18 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
 
             <div>
               <label className="block text-xs font-bold text-slate-800 mb-1">
-                Unit / Package Size *
+                Wholesale unit *
               </label>
-              <input
-                type="text"
+              <select
                 required
                 value={unit}
-                onChange={e => setUnit(e.target.value)}
-                placeholder="e.g. 400g pouch, 70g pack, 2kg tub"
-                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:border-emerald-600 focus:bg-white focus:outline-none"
-              />
+                onChange={e => setUnit(e.target.value as WholesaleUnit)}
+                aria-label="Wholesale unit"
+                className="w-full text-xs p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:border-emerald-600 focus:bg-white focus:outline-none font-medium"
+              >
+                {WHOLESALE_UNITS.map(u => <option key={u} value={u}>{u}</option>)}
+              </select>
+              <p className="mt-1 text-[10px] text-slate-500">The SP is the price of one {unit.toLowerCase()}.</p>
             </div>
           </div>
 
@@ -444,92 +459,82 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
             />
           </div>
 
-          {/* Product Visual Photo & File Upload */}
+          {/* Product image: upload from phone gallery, camera or computer; preview before saving */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-800">
-                Product Image (Choose or Upload)
-              </label>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex items-center gap-1.5 text-xs font-bold text-emerald-700 hover:text-emerald-900 bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200 transition-colors"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Upload From Phone / Device</span>
-              </button>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-slate-800">Product image</span>
+              {imageChanged && (
+                <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-2 py-0.5 rounded-full">Not saved yet</span>
+              )}
             </div>
 
-            <input
-              type="file"
-              ref={fileInputRef}
-              accept="image/*"
-              onChange={handleFileUpload}
-              className="hidden"
-            />
+            <input type="file" ref={fileInputRef} accept={ACCEPT_ATTRIBUTE} onChange={handleFileUpload} className="hidden" aria-label="Choose a product image" />
 
-            {uploadError && (
-              <p className="text-xs text-rose-600 font-medium">{uploadError}</p>
-            )}
-
-            {/* Current Selected Image Preview */}
-            <div className="flex items-center gap-3 p-2 bg-slate-50 rounded-xl border border-slate-200">
-              <img
-                src={imageUrl}
-                alt="Preview"
-                referrerPolicy="no-referrer"
-                className="w-14 h-14 rounded-lg object-cover bg-white border border-slate-200 shrink-0"
-              />
-              <div className="flex-1 min-w-0">
-                <p className="text-xs font-semibold text-slate-800 truncate">Selected Image</p>
-                <input
-                  type="text"
-                  value={imageUrl}
-                  onChange={e => setImageUrl(e.target.value)}
-                  placeholder="Or paste custom image URL..."
-                  className="w-full text-[11px] p-1.5 mt-1 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
-                />
+            <div className="flex flex-col sm:flex-row gap-3 p-3 bg-slate-50 rounded-2xl border border-slate-200">
+              <div className="relative w-full sm:w-36 aspect-square rounded-xl overflow-hidden bg-white border border-slate-200 shrink-0">
+                {pendingImage ? (
+                  <img src={pendingImage.dataUrl} alt="New image preview" className="w-full h-full object-contain bg-white" />
+                ) : (
+                  <ProductImage src={imageUrl} eager alt="Current product image" className="w-full h-full object-cover" />
+                )}
+                {preparing && (
+                  <div className="absolute inset-0 bg-white/80 flex items-center justify-center text-xs font-bold text-emerald-800 gap-1.5">
+                    <Loader2 className="w-4 h-4 animate-spin" /> Optimising…
+                  </div>
+                )}
+                {!hasImage && !preparing && (
+                  <span className="absolute bottom-1.5 inset-x-1.5 text-center text-[10px] font-bold text-slate-500 bg-white/90 rounded-md py-0.5">No image yet</span>
+                )}
+              </div>
+              <div className="flex-1 min-w-0 flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={preparing}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[44px] px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-bold flex items-center justify-center gap-2 disabled:bg-slate-400"
+                >
+                  {hasImage ? <RefreshCw className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
+                  {hasImage ? 'Replace image' : 'Upload Product Image'}
+                </button>
+                <div className="flex gap-2">
+                  {hasImage && (
+                    <button type="button" onClick={removeImage} className="flex-1 min-h-[40px] px-3 rounded-xl border border-rose-200 bg-white text-rose-700 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-rose-50">
+                      <Trash2 className="w-3.5 h-3.5" /> Remove image
+                    </button>
+                  )}
+                  {imageChanged && productToEdit && (
+                    <button type="button" onClick={undoImage} className="flex-1 min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-slate-100">
+                      <Undo2 className="w-3.5 h-3.5" /> Undo
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 leading-snug">
+                  JPG, JPEG, PNG or WEBP from your gallery, camera or computer. It is resized and compressed automatically, and customers see it as soon as you save.
+                  {pendingImage && <> New image: {Math.round(pendingImage.bytes / 1024)} KB.</>}
+                </p>
+                {uploadError && <p role="alert" className="text-xs text-rose-600 font-semibold">{uploadError}</p>}
               </div>
             </div>
 
-            {/* Preset image selector */}
-            <div className="grid grid-cols-2 gap-2">
-              {PRESET_IMAGES.map((preset, idx) => (
-                <button
-                  type="button"
-                  key={idx}
-                  onClick={() => setImageUrl(preset.url)}
-                  className={`flex items-center gap-2 p-2 rounded-xl border text-left transition-all ${
-                    imageUrl === preset.url
-                      ? 'border-emerald-700 bg-emerald-50 ring-1 ring-emerald-700'
-                      : 'border-slate-200 hover:border-slate-300'
-                  }`}
-                >
-                  <img
-                    src={preset.url}
-                    alt={preset.label}
-                    referrerPolicy="no-referrer"
-                    className="w-9 h-9 rounded-lg object-cover bg-slate-100 shrink-0"
-                  />
-                  <span className="text-[11px] font-medium text-slate-800 line-clamp-1">
-                    {preset.label}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Retail / wholesale classification (staff only; not shown to customers) */}
-          <div className="pt-2 border-t border-slate-100">
-            <span className="block text-xs font-bold text-slate-800 mb-1.5">Sold as</span>
-            <div role="radiogroup" aria-label="Retail or wholesale" className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-0.5">
-              {(Object.keys(SALE_TYPE_LABELS) as ProductSaleType[]).map(t => (
-                <button key={t} type="button" role="radio" aria-checked={saleType === t} onClick={() => setSaleType(t)}
-                  className={`px-3 min-h-[34px] text-xs font-bold rounded-lg ${saleType === t ? 'bg-emerald-700 text-white' : 'text-slate-600 hover:bg-slate-50'}`}>
-                  {SALE_TYPE_LABELS[t]}
-                </button>
-              ))}
-            </div>
+            {/* Generic pictures (kept for products without their own photo yet) */}
+            <details className="group">
+              <summary className="cursor-pointer text-[11px] font-semibold text-slate-500 hover:text-slate-700 min-h-[28px] flex items-center">Or use a generic picture</summary>
+              <div className="grid grid-cols-2 gap-2 mt-2">
+                {PRESET_IMAGES.map((preset, idx) => (
+                  <button
+                    type="button"
+                    key={idx}
+                    onClick={() => { setPendingImage(null); setImageUrl(preset.url); }}
+                    className={`flex items-center gap-2 p-2 rounded-xl border text-left transition-all ${
+                      !pendingImage && imageUrl === preset.url ? 'border-emerald-700 bg-emerald-50 ring-1 ring-emerald-700' : 'border-slate-200 hover:border-slate-300'
+                    }`}
+                  >
+                    <img src={preset.url} alt="" className="w-9 h-9 rounded-lg object-cover bg-slate-100 shrink-0" />
+                    <span className="text-[11px] font-medium text-slate-800 line-clamp-1">{preset.label}</span>
+                  </button>
+                ))}
+              </div>
+            </details>
           </div>
 
           {/* Availability & Featured Toggles */}

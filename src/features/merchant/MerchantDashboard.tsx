@@ -22,6 +22,8 @@ import {
   Search,
   ArrowUpRight
 } from 'lucide-react';
+import { ProductImage } from '../../components/ProductImage';
+import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 export const MerchantDashboard: React.FC = () => {
   const { 
@@ -269,7 +271,7 @@ export const MerchantDashboard: React.FC = () => {
                     <div>
                       {/* Product header & picture */}
                       <div className="flex gap-3 items-start">
-                        <img
+                        <ProductImage
                           src={product.imageUrl}
                           alt={product.name}
                           referrerPolicy="no-referrer"
@@ -279,7 +281,7 @@ export const MerchantDashboard: React.FC = () => {
                           <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                             <span className="capitalize">{product.category.replace('-', ' ')}</span>
                             <span>·</span>
-                            <span>{product.unit}</span>
+                            <span>Per {wholesaleUnitOf(product).toLowerCase()}</span>
                           </div>
                           <h4 className="font-bold text-slate-900 text-sm truncate mt-0.5">
                             {product.name}

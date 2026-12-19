@@ -1,15 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Pencil, Trash2, Eye, EyeOff, Package, Loader2, Upload, FlaskConical, PackageCheck, PackageX, FolderInput } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
-import { ALL_CATEGORY, Product, ProductSaleType, SALE_TYPE_LABELS, saleTypeOf, UNCATEGORIZED } from '../../../types';
+import { ALL_CATEGORY, Product, UNCATEGORIZED } from '../../../types';
+import { isRetailSizeName, unitNeedsCheck, wholesaleUnitOf } from '../../../utils/wholesaleUnits';
 import { UNCATEGORIZED_LABEL } from '../../../data/categories';
 import { DEMO_PRODUCTS } from '../../../data/demoProducts';
-import { addDemoProducts, deleteDemoProducts, deleteProduct, moveProductsToCategory, saveProductChanges, setProductsSaleType, setSellingPrices } from '../../../services/operations';
+import { addDemoProducts, deleteDemoProducts, deleteProduct, moveProductsToCategory, saveProductChanges, setSellingPrices } from '../../../services/operations';
 import { formatDateTime, formatMoney, hasConfirmedPrice, isOutOfStock, isProductForSale } from '../../../utils/format';
 import { CategoryManager } from './CategoryManager';
 import { ImportProducts } from './ImportProducts';
 import { ProductEditorModal } from '../../merchant/ProductEditorModal';
 import { Btn, Card, EmptyState, Modal, SearchInput, SectionHeader } from './ui';
+import { ProductImageQuickEdit } from './ProductImageQuickEdit';
+import { isPlaceholderImage } from '../../../services/productImages';
 
 export const ProductsSection: React.FC = () => {
   const { allProducts, productsLoaded, storeProfile, actor, runAction, can, showToast, categories, categoryLabel } = useApp();
@@ -17,9 +20,7 @@ export const ProductsSection: React.FC = () => {
   const canEdit = can('products');
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>(ALL_CATEGORY);
-  const [show, setShow] = useState<'all' | 'for-sale' | 'needs-price' | 'out-of-stock' | 'active' | 'inactive' | 'demo' | 'genuine'>('all');
-  const [saleFilter, setSaleFilter] = useState<ProductSaleType | 'any'>('any');
-  const [saleTarget, setSaleTarget] = useState<ProductSaleType | ''>('');
+  const [show, setShow] = useState<'all' | 'for-sale' | 'needs-price' | 'out-of-stock' | 'active' | 'inactive' | 'demo' | 'genuine' | 'no-image' | 'with-image' | 'retail-hidden' | 'unit-check'>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [moveTarget, setMoveTarget] = useState('');
   const [stockEdit, setStockEdit] = useState<{ id: string; value: string } | null>(null);
@@ -46,11 +47,14 @@ export const ProductsSection: React.FC = () => {
           || (show === 'active' && p.active !== false)
           || (show === 'inactive' && p.active === false)
           || (show === 'demo' && p.isDemo === true)
-          || (show === 'genuine' && p.isDemo !== true))
-        && (saleFilter === 'any' || saleTypeOf(p) === saleFilter)
+          || (show === 'genuine' && p.isDemo !== true)
+          || (show === 'no-image' && isPlaceholderImage(p.imageUrl))
+          || (show === 'with-image' && !isPlaceholderImage(p.imageUrl))
+          || (show === 'retail-hidden' && isRetailSizeName(p.name))
+          || (show === 'unit-check' && p.active !== false && unitNeedsCheck(p)))
         && (!q || p.name.toLowerCase().replace(/\s+/g, ' ').includes(q) || (p.brand ?? '').toLowerCase().includes(q)))
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [allProducts, search, category, show, known, saleFilter]);
+  }, [allProducts, search, category, show, known]);
   const shown = list.slice(0, limit);
   const allShownSelected = list.length > 0 && list.every(p => selected.has(p.id));
 
@@ -66,13 +70,6 @@ export const ProductsSection: React.FC = () => {
     const label = moveTarget === UNCATEGORIZED ? UNCATEGORIZED_LABEL : categoryLabel(moveTarget);
     const ok = await runAction(() => moveProductsToCategory(ids, moveTarget).then(() => true), `Moved ${ids.length} ${ids.length === 1 ? 'product' : 'products'} to ${label}`);
     if (ok) { setSelected(new Set()); setMoveTarget(''); }
-  };
-
-  const setSelectedSaleType = async () => {
-    if (!saleTarget || selected.size === 0) return;
-    const ids = [...selected];
-    const ok = await runAction(() => setProductsSaleType(ids, saleTarget).then(() => true), `${ids.length} ${ids.length === 1 ? 'product' : 'products'} set to ${SALE_TYPE_LABELS[saleTarget]}`);
-    if (ok) { setSelected(new Set()); setSaleTarget(''); }
   };
 
   const setSelectedActive = async (active: boolean) => {
@@ -195,10 +192,10 @@ export const ProductsSection: React.FC = () => {
           <option value="inactive">Hidden only</option>
           <option value="demo">Demo data only</option>
           <option value="genuine">Genuine products only</option>
-        </select>
-        <select value={saleFilter} onChange={e => setSaleFilter(e.target.value as typeof saleFilter)} className="px-3 py-2.5 text-sm rounded-xl border border-slate-200 bg-white" aria-label="Retail or wholesale">
-          <option value="any">Retail & wholesale</option>
-          {(Object.keys(SALE_TYPE_LABELS) as ProductSaleType[]).map(t => <option key={t} value={t}>{SALE_TYPE_LABELS[t]} only</option>)}
+          <option value="no-image">Without an image ({allProducts.filter(p => isPlaceholderImage(p.imageUrl)).length})</option>
+          <option value="with-image">With an image</option>
+          <option value="unit-check">Wholesale unit to check ({allProducts.filter(p => p.active !== false && unitNeedsCheck(p)).length})</option>
+          <option value="retail-hidden">Retail sizes: roll, pcs, dozen, half ({allProducts.filter(p => isRetailSizeName(p.name)).length})</option>
         </select>
       </div>
 
@@ -264,11 +261,6 @@ export const ProductsSection: React.FC = () => {
                       <Btn small tone="primary" type="submit">Apply to {selected.size}</Btn>
                     </form>
                   )}
-                  <select value={saleTarget} onChange={e => setSaleTarget(e.target.value as ProductSaleType | '')} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white" aria-label="Set retail or wholesale for selected products">
-                    <option value="">Retail / wholesale…</option>
-                    {(Object.keys(SALE_TYPE_LABELS) as ProductSaleType[]).map(t => <option key={t} value={t}>{SALE_TYPE_LABELS[t]}</option>)}
-                  </select>
-                  {saleTarget && <Btn small tone="primary" onClick={setSelectedSaleType}>Set for {selected.size}</Btn>}
                   <Btn small onClick={() => setSelectedActive(false)}><EyeOff className="w-3.5 h-3.5" /> Hide</Btn>
                   <Btn small onClick={() => setSelectedActive(true)}><Eye className="w-3.5 h-3.5" /> Show</Btn>
                   <Btn small tone="ghost" onClick={() => { setSelected(new Set()); setBulkPrice(null); }}>Clear</Btn>
@@ -281,7 +273,7 @@ export const ProductsSection: React.FC = () => {
             {shown.map(p => (
               <div key={p.id} className={`py-3 flex items-center gap-3 ${p.active === false ? 'opacity-60' : ''}`}>
                 {canEdit && <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggleSelected(p.id)} aria-label={`Select ${p.name}`} className="shrink-0" />}
-                <img src={p.imageUrl} alt="" className="w-12 h-12 rounded-xl object-cover bg-slate-100 shrink-0" />
+                <ProductImageQuickEdit product={p} canEdit={canEdit} />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold text-slate-900 truncate">
                     {p.isDemo && <span className="mr-1.5 align-middle text-[9px] font-extrabold tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">DEMO</span>}
@@ -302,7 +294,8 @@ export const ProductsSection: React.FC = () => {
                     {isOutOfStock(p) && <span className="text-rose-700 font-bold">· Out of stock</span>}
                     {!hasConfirmedPrice(p) && <span className="text-amber-700 font-bold">· Needs price</span>}
                     {p.active === false && <span className="font-bold">· Hidden</span>}
-                    <span className={`ml-1 text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded ${saleTypeOf(p) === 'retail' ? 'bg-slate-100 text-slate-600' : 'bg-amber-100 text-amber-900'}`}>{SALE_TYPE_LABELS[saleTypeOf(p)]}</span>
+                    <span className="ml-1 text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-900" title="Wholesale unit">Per {wholesaleUnitOf(p)}</span>
+                    {p.active !== false && unitNeedsCheck(p) && <span className="text-[10px] text-amber-700 font-semibold" title="Unit was filled in automatically. Open the product to confirm it.">· unit to check</span>}
                   </div>
                   {p.updatedAt && <p className="text-[10px] text-slate-400">Updated {formatDateTime(p.updatedAt)}</p>}
                 </div>
