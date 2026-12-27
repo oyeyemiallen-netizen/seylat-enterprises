@@ -1,11 +1,11 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { CategoryGrid } from './CategoryGrid';
 import { CategoryProducts } from './CategorySearch';
 import { ProductDetailSheet } from './ProductDetailSheet';
 import { useShopCategories } from './useShopCategories';
 import { ProductCategory } from '../../types';
-import { ChevronLeft, ChevronRight, LayoutGrid } from 'lucide-react';
-import { ProductImage } from '../../components/ProductImage';
+import { ChevronLeft, LayoutGrid } from 'lucide-react';
 
 /** Categories tab: every product category, then the products inside the chosen one. */
 export const CategoriesView: React.FC = () => {
@@ -15,10 +15,27 @@ export const CategoriesView: React.FC = () => {
   const { shopCategories, productsIn } = useShopCategories();
 
   const open = shopCategories.find(c => c.id === openCategory);
+  // A category opens at its top, and going back returns to the card that was tapped.
+  const page = useRef<HTMLDivElement>(null);
+  const lastOpen = useRef<ProductCategory | null>(null);
+  useLayoutEffect(() => {
+    if (openCategory === lastOpen.current) return;
+    const from = lastOpen.current;
+    lastOpen.current = openCategory;
+    if (openCategory) {
+      document.getElementById(`category-tab-${openCategory}`)?.scrollIntoView({ block: 'nearest', inline: 'center' });
+      page.current?.scrollIntoView({ block: 'start' });
+    } else if (from) {
+      const card = document.getElementById(`category-card-${from}`);
+      card?.scrollIntoView({ block: 'center' });
+      card?.focus({ preventScroll: true });
+    }
+  }, [openCategory]);
+
   const openProducts = openCategory ? productsIn(openCategory) : [];
 
   return (
-    <div className="min-h-full bg-slate-50">
+    <div ref={page} className="min-h-full bg-slate-50 scroll-mt-20">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-5 sm:py-8">
         {open ? (
           <>
@@ -27,6 +44,7 @@ export const CategoriesView: React.FC = () => {
               {shopCategories.map(cat => (
                 <button
                   key={cat.id}
+                  id={`category-tab-${cat.id}`}
                   type="button"
                   onClick={() => setOpenCategory(cat.id)}
                   className={`px-3.5 py-1.5 text-xs font-bold rounded-xl whitespace-nowrap shrink-0 transition-all ${
@@ -51,11 +69,11 @@ export const CategoriesView: React.FC = () => {
                 <ChevronLeft className="w-5 h-5" />
               </button>
               <div className="min-w-0">
-                <h1 className="text-lg sm:text-xl font-extrabold text-emerald-950 font-display truncate">
+                <h1 className="text-lg sm:text-xl font-extrabold text-emerald-950 font-display leading-tight">
                   {open.label}
                 </h1>
                 <p className="text-xs text-slate-500 tabular-nums">
-                  {openProducts.length} {openProducts.length === 1 ? 'item' : 'items'}
+                  {openProducts.length} {openProducts.length === 1 ? 'product' : 'products'}
                 </p>
               </div>
             </div>
@@ -89,47 +107,11 @@ export const CategoriesView: React.FC = () => {
               </div>
               <div>
                 <h1 className="text-lg sm:text-xl font-extrabold text-emerald-950 font-display">Categories</h1>
-                <p className="text-xs text-slate-500">Browse goods by aisle</p>
+                <p className="text-xs text-slate-500">Choose a category to see its products</p>
               </div>
             </div>
 
-            <ul className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
-              {shopCategories.map(cat => {
-                const items = productsIn(cat.id);
-                const cover = items.find(p => p.featured)?.imageUrl || items[0]?.imageUrl;
-
-                return (
-                  <li key={cat.id}>
-                    <button
-                      type="button"
-                      onClick={() => setOpenCategory(cat.id)}
-                      className="group relative w-full aspect-[4/3] rounded-2xl overflow-hidden bg-emerald-900 text-left shadow-sm ring-1 ring-emerald-950/10 transition-transform active:scale-[0.98]"
-                    >
-                      {cover && (
-                        <ProductImage crop
-                          src={cover}
-                          alt=""
-                          referrerPolicy="no-referrer"
-                          className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      )}
-                      <span className="absolute inset-0 bg-gradient-to-t from-emerald-950/90 via-emerald-950/40 to-transparent" />
-                      <span className="absolute inset-x-2 bottom-2 flex items-end justify-between gap-1 rounded-xl bg-white/15 backdrop-blur-md border border-white/25 px-2.5 py-2">
-                        <span className="min-w-0">
-                          <span className="block text-xs sm:text-sm font-extrabold text-white leading-tight line-clamp-2">
-                            {cat.label}
-                          </span>
-                          <span className="block text-[11px] font-semibold text-amber-200 tabular-nums mt-0.5">
-                            {items.length} {items.length === 1 ? 'item' : 'items'}
-                          </span>
-                        </span>
-                        <ChevronRight className="w-4 h-4 text-white/80 shrink-0" />
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            <CategoryGrid categories={shopCategories} onOpen={setOpenCategory} />
           </>
         )}
       </div>
