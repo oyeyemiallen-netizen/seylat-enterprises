@@ -2,6 +2,7 @@ import { Order, StoreProfile } from '../../types';
 import { bankDetails } from '../../utils/bankDetails';
 import { orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../utils/discounts';
 import { amountReceived, formatDateTime, formatMoney, outstandingBalance, PAYMENT_METHOD_LABELS } from '../../utils/format';
+import { countOf, lineValue, portionLabel, portionOf, portionPrice, quantityLabel } from '../../utils/purchaseOptions';
 import { isWholesaleUnit } from '../../utils/wholesaleUnits';
 
 export type OrderDocumentKind = 'invoice' | 'receipt';
@@ -34,13 +35,13 @@ export function buildOrderDocument(order: Order, kind: OrderDocumentKind, store:
   const balance = outstandingBalance(order);
 
   const rows = order.items.map((i, k) => {
-    const value = i.product.price * i.quantity;
+    const value = lineValue(i);
     const off = order.items.findIndex(x => x.product.id === i.product.id) === k ? productDiscount(order, i.product.id) : 0;
     return `
     <tr>
-      <td>${esc(i.product.name)}${isWholesaleUnit(i.product.unit) ? `<div class="muted">Per ${esc(i.product.unit.toLowerCase())}</div>` : ''}</td>
-      <td class="num">${i.quantity}</td>
-      <td class="num">${m(i.product.price)}</td>
+      <td>${esc(i.product.name)}${isWholesaleUnit(i.product.unit) ? `<div class="muted">${portionOf(i) === 'full' ? `Per ${esc(i.product.unit.toLowerCase())}` : esc(portionLabel(portionOf(i), i.product.unit))}</div>` : ''}</td>
+      <td class="num">${portionOf(i) === 'full' ? countOf(i) : esc(quantityLabel(i))}</td>
+      <td class="num">${m(portionPrice(i.product.price, portionOf(i)))}</td>
       <td class="num">${off > 0 ? `<s class="muted">${m(value)}</s><div class="muted">−${m(off)} discount</div><strong>${m(value - off)}</strong>` : m(value)}</td>
     </tr>`;
   }).join('');

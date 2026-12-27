@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
-import { Plus, Minus, Clock, PackageCheck } from 'lucide-react';
-import { QuantityInput } from '../../components/QuantityInput';
+import { Clock, PackageCheck } from 'lucide-react';
+import { AddToCartControl } from '../../components/AddToCartControl';
 import { ProductImage } from '../../components/ProductImage';
+import { isProductAvailable } from '../../utils/format';
+import { enabledPortions, formatUnits, PORTION_NAMES, soldInParts } from '../../utils/purchaseOptions';
 import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 interface ProductCardProps {
@@ -12,11 +14,8 @@ interface ProductCardProps {
 }
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) => {
-  const { cart, addToCart, updateCartQuantity, storeProfile, categoryLabel, showToast } = useApp();
+  const { storeProfile, categoryLabel } = useApp();
   const [imageError, setImageError] = useState(false);
-
-  const cartItem = cart.find(item => item.product.id === product.id);
-  const quantity = cartItem?.quantity || 0;
 
   const isLowStock = product.stockCount > 0 && product.stockCount <= 5;
 
@@ -63,11 +62,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
         {/* Low stock tag if no custom badge */}
         {!product.badge && isLowStock && (
           <div className="absolute top-2.5 left-2.5 bg-amber-600 text-white text-[11px] font-bold px-2 py-0.5 rounded-md shadow-sm">
-            Only {product.stockCount} left!
+            Only {formatUnits(product.stockCount)} left!
           </div>
         )}
 
-        {!product.inStock && (
+        {!isProductAvailable(product) && (
           <div className="absolute inset-0 bg-white/85 backdrop-blur-[2px] flex items-center justify-center">
             <span className="text-xs font-bold text-rose-700 uppercase tracking-wider px-2 py-1 bg-rose-50 rounded-lg border border-rose-200">
               Sold Out Today
@@ -109,6 +108,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
             <span className="text-[11px] text-slate-500 block truncate font-semibold">
               per {wholesaleUnitOf(product).toLowerCase()}
             </span>
+            {soldInParts(product) && (
+              <span className="text-[10px] font-bold text-amber-700 block">{enabledPortions(product).map(x => PORTION_NAMES[x]).join(' · ')}</span>
+            )}
           </div>
 
           {/* Touch-Friendly Add/Quantity Stepper (min 44px hitbox) */}
@@ -116,42 +118,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
             onClick={e => e.stopPropagation()} 
             className="shrink-0"
           >
-            {quantity === 0 ? (
-              <button
-                disabled={!product.inStock}
-                onClick={() => addToCart(product, 1)}
-                className="min-h-[44px] min-w-[44px] px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs flex items-center justify-center gap-1 transition-all active:scale-95 shadow-sm"
-                aria-label={`Add ${product.name} to delivery bag`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
-              </button>
-            ) : (
-              <div className="flex items-center bg-slate-100 rounded-xl p-0.5 border border-slate-200">
-                <button
-                  onClick={() => updateCartQuantity(product.id, quantity - 1)}
-                  className="min-h-[40px] min-w-[36px] flex items-center justify-center text-slate-700 hover:text-slate-950 active:scale-90 transition-transform"
-                  aria-label="Decrease quantity"
-                >
-                  <Minus className="w-3.5 h-3.5" />
-                </button>
-                <QuantityInput
-                  value={quantity}
-                  max={product.stockCount}
-                  onCommit={q => updateCartQuantity(product.id, q)}
-                  onOverStock={(n, max) => showToast(`Only ${max} available. Quantity set to ${max}.`, 'alert')}
-                  label={`Quantity of ${product.name}`}
-                />
-                <button
-                  onClick={() => addToCart(product, 1)}
-                  disabled={quantity >= product.stockCount}
-                  className="disabled:opacity-30 min-h-[40px] min-w-[36px] flex items-center justify-center text-slate-700 hover:text-slate-950 active:scale-90 transition-transform"
-                  aria-label="Increase quantity"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
+            <AddToCartControl product={product} onChoose={() => onSelect(product)} />
           </div>
         </div>
       </div>

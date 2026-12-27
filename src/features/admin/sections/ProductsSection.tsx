@@ -6,6 +6,7 @@ import { isRetailSizeName, unitNeedsCheck, wholesaleUnitOf } from '../../../util
 import { UNCATEGORIZED_LABEL } from '../../../data/categories';
 import { DEMO_PRODUCTS } from '../../../data/demoProducts';
 import { addDemoProducts, deleteDemoProducts, deleteProduct, moveProductsToCategory, saveProductChanges, setSellingPrices } from '../../../services/operations';
+import { enabledPortions, formatUnits, PORTION_NAMES, soldInParts, toQuarter } from '../../../utils/purchaseOptions';
 import { formatDateTime, formatMoney, hasConfirmedPrice, isOutOfStock, isProductForSale } from '../../../utils/format';
 import { CategoryManager } from './CategoryManager';
 import { ImportProducts } from './ImportProducts';
@@ -83,10 +84,10 @@ export const ProductsSection: React.FC = () => {
 
   const saveStock = async (p: Product) => {
     if (!stockEdit || !actor) return;
-    const value = Math.max(0, Math.round(Number(stockEdit.value)));
+    const value = Math.max(0, toQuarter(Number(stockEdit.value)));
     if (!Number.isFinite(value)) return;
     if (value !== p.stockCount) {
-      await runAction(() => saveProductChanges(p.id, { stockCount: value, inStock: value > 0 }, actor), `${p.name}: ${value} in stock`);
+      await runAction(() => saveProductChanges(p.id, { stockCount: value, inStock: value > 0 }, actor), `${p.name}: ${formatUnits(value)} in stock`);
     }
     setStockEdit(null);
   };
@@ -284,17 +285,18 @@ export const ProductsSection: React.FC = () => {
                     <span>·</span>
                     {stockEdit?.id === p.id ? (
                       <form onSubmit={e => { e.preventDefault(); saveStock(p); }} className="inline-flex items-center gap-1">
-                        <input autoFocus type="number" min={0} value={stockEdit.value} onChange={e => setStockEdit({ id: p.id, value: e.target.value })} className="w-16 p-1 text-xs border border-emerald-400 rounded-lg tabular-nums" aria-label={`Stock quantity for ${p.name}`} />
+                        <input autoFocus type="number" min={0} step={0.25} value={stockEdit.value} onChange={e => setStockEdit({ id: p.id, value: e.target.value })} className="w-16 p-1 text-xs border border-emerald-400 rounded-lg tabular-nums" aria-label={`Stock quantity for ${p.name}`} />
                         <Btn small tone="primary" type="submit">Save</Btn>
                         <Btn small tone="ghost" type="button" onClick={() => setStockEdit(null)}>×</Btn>
                       </form>
                     ) : (
-                      <button onClick={() => setStockEdit({ id: p.id, value: String(p.stockCount) })} className="underline decoration-dotted underline-offset-2 hover:text-emerald-800 tabular-nums" title="Change stock quantity">{p.stockCount} in stock</button>
+                      <button onClick={() => setStockEdit({ id: p.id, value: String(p.stockCount) })} className="underline decoration-dotted underline-offset-2 hover:text-emerald-800 tabular-nums" title="Change stock quantity">{formatUnits(p.stockCount)} in stock</button>
                     )}
                     {isOutOfStock(p) && <span className="text-rose-700 font-bold">· Out of stock</span>}
                     {!hasConfirmedPrice(p) && <span className="text-amber-700 font-bold">· Needs price</span>}
                     {p.active === false && <span className="font-bold">· Hidden</span>}
                     <span className="ml-1 text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-900" title="Wholesale unit">Per {wholesaleUnitOf(p)}</span>
+                    {soldInParts(p) && <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900" title="Purchase options">{enabledPortions(p).map(x => PORTION_NAMES[x]).join(' · ')}</span>}
                     {p.active !== false && unitNeedsCheck(p) && <span className="text-[10px] text-amber-700 font-semibold" title="Unit was filled in automatically. Open the product to confirm it.">· unit to check</span>}
                   </div>
                   {p.updatedAt && <p className="text-[10px] text-slate-400">Updated {formatDateTime(p.updatedAt)}</p>}

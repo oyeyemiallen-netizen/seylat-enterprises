@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Product } from '../../types';
+import { Portion, Product } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { X, Clock, Plus, Minus, ShieldCheck, HeartHandshake, MessageCircleQuestion } from 'lucide-react';
 import { QuantityInput } from '../../components/QuantityInput';
 import { ProductImage } from '../../components/ProductImage';
 import { productRef } from '../../services/support';
+import { isProductAvailable } from '../../utils/format';
+import { enabledPortions, formatUnits, maxCount, minUnits, portionLabel, portionPrice, PORTION_NAMES, PORTION_SIZE, soldInParts, startCount, unitsLabel, unitsOf } from '../../utils/purchaseOptions';
 import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 interface ProductDetailSheetProps {
@@ -14,19 +16,27 @@ interface ProductDetailSheetProps {
 
 export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product, onClose }) => {
   const { addToCart, storeProfile, categoryLabel, cart, showToast, openSupport } = useApp();
-  const [quantity, setQuantity] = useState(1);
-  // What can still be added, given what is already in the cart.
-  const inCart = cart.find(l => l.product.id === product.id)?.quantity ?? 0;
-  const maxAddable = Math.max(0, product.stockCount - inCart);
+  const available = isProductAvailable(product);
+  // What can still be added, given what is already in the cart (full, half and quarter share one stock).
+  const inCart = unitsOf(cart, product.id);
+  const portions = enabledPortions(product);
+  const addable = (x: Portion) => { const max = maxCount(product.stockCount, inCart, x); return max >= startCount(product, inCart, x) ? max : 0; };
+  const [chosen, setPortion] = useState<Portion | null>(null);
+  // Until the customer picks, the largest option still in stock. Follows the admin's changes while open.
+  const portion = chosen && portions.includes(chosen) ? chosen : portions.find(x => addable(x) > 0) ?? portions[0];
+  const least = startCount(product, inCart, portion);
+  const maxAddable = addable(portion);
+  const [picked, setQuantity] = useState(1);
+  const quantity = Math.max(least, Math.min(picked, Math.max(maxAddable, 1)));
+  const min = product.minPerOrder ? minUnits(product) : 0;
   const [instructions, setInstructions] = useState('');
   const [imageError, setImageError] = useState(false);
 
   const handleAdd = () => {
-    addToCart(product, quantity, instructions.trim() || undefined);
-    onClose();
+    if (addToCart(product, quantity, instructions.trim() || undefined, portion)) onClose();
   };
 
-  const totalPrice = product.price * quantity;
+  const totalPrice = portionPrice(product.price, portion) * quantity;
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
@@ -95,6 +105,39 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
               <span className="text-sm font-semibold text-slate-500">per {wholesaleUnitOf(product).toLowerCase()}</span>
             </div>
 
+            {soldInParts(product) && (
+              <fieldset className="mt-4">
+                <legend className="text-xs font-bold text-slate-700 mb-2">Choose your quantity</legend>
+                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Quantity option">
+                  {portions.map(x => {
+                    const none = addable(x) < 1;
+                    const on = portion === x;
+                    return (
+                      <button
+                        key={x}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        disabled={none}
+                        onClick={() => { setPortion(x); setQuantity(1); }}
+                        className={`min-h-[64px] px-2 py-2 rounded-xl border-2 text-center transition-colors disabled:opacity-40 ${on ? 'border-emerald-700 bg-emerald-50' : 'border-slate-200 bg-white hover:border-emerald-300'}`}
+                      >
+                        <span className="block text-xs font-extrabold text-slate-900">{PORTION_NAMES[x]} <span className="text-slate-500 font-semibold">({formatUnits(PORTION_SIZE[x])})</span></span>
+                        <span className="block text-sm font-bold text-emerald-800 tabular-nums">{storeProfile.currencySymbol}{portionPrice(product.price, x).toLocaleString()}</span>
+                        {none && <span className="block text-[10px] text-rose-700">Not enough stock</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            )}
+            {(min > 0 || inCart > 0) && (
+              <p className="mt-2 text-xs text-slate-600">
+                {min > 0 && <>Minimum order: <strong>{unitsLabel(min, product.unit)}</strong>. </>}
+                {inCart > 0 && <>In your cart: <strong>{unitsLabel(inCart, product.unit)}</strong>.</>}
+              </p>
+            )}
+
             <p className="mt-4 text-sm text-slate-600 leading-relaxed">
               {product.description}
             </p>
@@ -150,8 +193,8 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
           {/* Quantity Stepper */}
           <div className="flex items-center bg-slate-100 rounded-xl p-1 border border-slate-200 shrink-0">
             <button
-              onClick={() => setQuantity(q => Math.max(1, q - 1))}
-              disabled={quantity <= 1}
+              onClick={() => setQuantity(Math.max(least, quantity - 1))}
+              disabled={quantity <= least}
               className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-700 hover:text-slate-950 disabled:opacity-30 active:scale-95 transition-transform"
               aria-label="Decrease quantity"
             >
@@ -161,12 +204,12 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
               value={quantity}
               max={maxAddable}
               onCommit={setQuantity}
-              onOverStock={(n, max) => showToast(inCart > 0 ? `Only ${max} more available (you already have ${inCart} in your cart). Quantity set to ${max}.` : `Only ${max} available. Quantity set to ${max}.`, 'alert')}
+              onOverStock={(n, max) => showToast(`Only ${unitsLabel(product.stockCount, product.unit)} in stock${inCart > 0 ? ` (you already have ${formatUnits(inCart)} in your cart)` : ''}. Quantity set to ${max}.`, 'alert')}
               label={`Quantity of ${product.name}`}
               className="text-base sm:text-sm min-h-[40px]"
             />
             <button
-              onClick={() => setQuantity(q => Math.min(q + 1, Math.max(1, maxAddable)))}
+              onClick={() => setQuantity(Math.min(quantity + 1, Math.max(1, maxAddable)))}
               disabled={quantity >= maxAddable}
               className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-700 hover:text-slate-950 disabled:opacity-30 active:scale-95 transition-transform"
               aria-label="Increase quantity"
@@ -178,10 +221,10 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
           {/* Primary Add CTA */}
           <button
             onClick={handleAdd}
-            disabled={!product.inStock || maxAddable < 1}
+            disabled={!available || maxAddable < 1}
             className="flex-1 min-h-[48px] px-5 py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-sm flex items-center justify-between transition-all active:scale-[0.99] shadow-md shadow-emerald-900/10"
           >
-            <span>{!product.inStock ? 'Out of Stock' : maxAddable < 1 ? 'All stock is in your bag' : 'Add to Delivery Bag'}</span>
+            <span>{!available ? 'Out of Stock' : maxAddable < 1 ? 'No more in stock' : soldInParts(product) ? `Add ${portionLabel(portion, product.unit).toLowerCase()}` : 'Add to Delivery Bag'}</span>
             <span className="tabular-nums">{storeProfile.currencySymbol}{totalPrice.toLocaleString()}</span>
           </button>
         </div>

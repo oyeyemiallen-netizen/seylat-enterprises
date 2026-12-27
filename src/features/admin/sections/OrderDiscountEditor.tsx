@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { BadgePercent, Check, Loader2, Plus, Trash2 } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { DiscountLine, DiscountType, Order } from '../../../types';
+import { formatUnits } from '../../../utils/purchaseOptions';
 import { formatMoney } from '../../../utils/format';
 import {
   computeDiscount, describeDiscount, discountEditable, DiscountRequest, discountValueProblem, originalOrderAmount, productLineValue,
@@ -166,7 +167,7 @@ export const OrderDiscountEditor: React.FC<{ order: Order; onClose: () => void }
               return (
                 <div key={p.id} className="p-3 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-slate-900">{p.qty}× {p.name}</span>
+                    <span className="font-semibold text-slate-900">{p.name} – {formatUnits(p.qty)} {p.qty > 1 ? 'units' : 'unit'}</span>
                     <span className="tabular-nums text-right">
                       {amount > 0 ? (
                         <>

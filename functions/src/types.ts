@@ -33,7 +33,10 @@ export interface Product {
 
 export interface OrderItem {
   product: { id: string; name: string; price: number; unit?: string; brand?: string };
+  /** In full units: one half bag is 0.5. */
   quantity: number;
+  /** Missing means full units. */
+  portion?: 'full' | 'half' | 'quarter';
 }
 
 export interface DeliveryAddress {

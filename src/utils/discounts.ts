@@ -1,4 +1,5 @@
 import { CartItem, CustomerDiscount, DiscountLine, DiscountType, Order } from '../types';
+import { lineValue } from './purchaseOptions';
 
 /**
  * Discount arithmetic, shared by the shop, the admin screens and the database rules (which repeat
@@ -14,11 +15,11 @@ export function discountAmount(base: number, type: DiscountType, value: number):
 }
 
 /** The products' value in an order or cart. */
-export const productsValue = (items: CartItem[]) => Math.round(items.reduce((s, i) => s + i.product.price * i.quantity, 0));
+export const productsValue = (items: CartItem[]) => Math.round(items.reduce((s, i) => s + lineValue(i), 0));
 
 /** Value of one product's lines in an order. */
 export const productLineValue = (items: CartItem[], productId: string) =>
-  Math.round(items.filter(i => i.product.id === productId).reduce((s, i) => s + i.product.price * i.quantity, 0));
+  Math.round(items.filter(i => i.product.id === productId).reduce((s, i) => s + lineValue(i), 0));
 
 /** What a staff member (or the customer's account discount) asks for, before the amounts are worked out. */
 export type DiscountRequest = Omit<DiscountLine, 'amount'>;

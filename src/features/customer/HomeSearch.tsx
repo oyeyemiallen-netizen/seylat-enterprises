@@ -3,6 +3,8 @@ import { Search, X, Loader2, ArrowLeft, Plus, Minus, PackageCheck, SearchX } fro
 import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { isLowStock, isProductAvailable } from '../../utils/format';
+import { enabledPortions, formatUnits, PORTION_NAMES, soldInParts } from '../../utils/purchaseOptions';
+import { AddToCartControl } from '../../components/AddToCartControl';
 import { searchProducts } from './productSearch';
 import { QuantityInput } from '../../components/QuantityInput';
 import { ProductImage } from '../../components/ProductImage';
@@ -155,9 +157,8 @@ export const HomeSearch: React.FC<{ children: React.ReactNode }> = ({ children }
 };
 
 const SearchResultRow: React.FC<{ product: Product; onOpen: () => void }> = ({ product, onOpen }) => {
-  const { cart, addToCart, updateCartQuantity, storeProfile, categoryLabel, showToast } = useApp();
+  const { storeProfile, categoryLabel } = useApp();
   const [imageError, setImageError] = useState(false);
-  const quantity = cart.find(item => item.product.id === product.id)?.quantity ?? 0;
   const available = isProductAvailable(product);
   const low = available && isLowStock(product, storeProfile.lowStockThreshold);
   const money = (n: number) => `${storeProfile.currencySymbol}${n.toLocaleString()}`;
@@ -207,50 +208,14 @@ const SearchResultRow: React.FC<{ product: Product; onOpen: () => void }> = ({ p
                 !available ? 'text-rose-600' : low ? 'text-amber-600' : 'text-emerald-600'
               }`}
             >
-              {!available ? 'Out of stock' : low ? `Only ${product.stockCount} left` : 'In stock'}
+              {!available ? 'Out of stock' : low ? `Only ${formatUnits(product.stockCount)} left` : 'In stock'}
             </span>
+            {soldInParts(product) && <span className="text-[11px] font-bold text-amber-700">{enabledPortions(product).map(x => PORTION_NAMES[x]).join(' · ')}</span>}
           </div>
         </div>
 
         <div className="shrink-0" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
-          {quantity === 0 ? (
-            <button
-              type="button"
-              disabled={!available}
-              onClick={() => addToCart(product, 1)}
-              aria-label={`Add ${product.name} to cart`}
-              className="min-h-[44px] px-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-400 text-white font-bold text-xs flex items-center gap-1 transition-all active:scale-95 shadow-sm"
-            >
-              <Plus className="w-3.5 h-3.5" /> {available ? 'Add' : 'Sold out'}
-            </button>
-          ) : (
-            <div className="flex items-center bg-emerald-50 rounded-xl p-0.5 border border-emerald-200">
-              <button
-                type="button"
-                onClick={() => updateCartQuantity(product.id, quantity - 1)}
-                aria-label={`Remove one ${product.name}`}
-                className="min-h-[40px] min-w-[34px] flex items-center justify-center text-emerald-900 active:scale-90 transition-transform"
-              >
-                <Minus className="w-3.5 h-3.5" />
-              </button>
-              <QuantityInput
-                value={quantity}
-                max={product.stockCount}
-                onCommit={q => updateCartQuantity(product.id, q)}
-                onOverStock={(n, max) => showToast(`Only ${max} available. Quantity set to ${max}.`, 'alert')}
-                label={`Quantity of ${product.name}`}
-              />
-              <button
-                type="button"
-                onClick={() => addToCart(product, 1)}
-                disabled={quantity >= product.stockCount}
-                aria-label={`Add one more ${product.name}`}
-                className="disabled:opacity-30 min-h-[40px] min-w-[34px] flex items-center justify-center text-emerald-900 active:scale-90 transition-transform"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
+          <AddToCartControl product={product} onChoose={onOpen} />
         </div>
       </div>
     </li>

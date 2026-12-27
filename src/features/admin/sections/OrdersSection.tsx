@@ -25,6 +25,7 @@ import { OrderDocumentModal } from '../../orders/OrderDocumentModal';
 import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../../orders/orderDocument';
 import { OrderDiscountEditor } from './OrderDiscountEditor';
 import { ConfirmPaymentButton, PaymentConfirmedLabel } from './ConfirmPaymentButton';
+import { formatUnits, itemCount, itemLabel, lineValue, portionOf, quantityLabel } from '../../../utils/purchaseOptions';
 import { discountEditable, orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../../utils/discounts';
 import { OrderEditor } from './OrderEditor';
 import { useOrderEdits } from './useAdminData';
@@ -79,8 +80,8 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
 
   const exportCsv = () =>
     downloadCsv(`seylat-${view}-orders.csv`, [
-      ['Order', 'Date', 'Customer', 'Phone', 'Email', 'Delivery address', 'Landmark', 'Instructions', 'Status', 'Payment', 'Payment status', 'Items', 'Products', 'Transport', 'Tip', 'Original amount', 'Discount', 'Total'],
-      ...list.map(o => [o.orderNumber, formatDateTime(o.createdAt), o.customerName, o.customerPhone, o.customerEmail ?? '', addressLine(o.deliveryAddress), o.deliveryAddress.landmark ?? '', o.deliveryAddress.deliveryNotes ?? '', ORDER_STATUS_LABELS[o.status], PAYMENT_METHOD_LABELS[o.paymentMethod], PAYMENT_STATUS_LABELS[o.paymentStatus], o.items.reduce((s, i) => s + i.quantity, 0), o.subtotal, o.deliveryFee, o.tip, originalOrderAmount(o), o.discount, o.total]),
+      ['Order', 'Date', 'Customer', 'Phone', 'Email', 'Delivery address', 'Landmark', 'Instructions', 'Status', 'Payment', 'Payment status', 'Items', 'Products', 'Transport', 'Tip', 'Original amount', 'Discount', 'Total', 'Quantities ordered'],
+      ...list.map(o => [o.orderNumber, formatDateTime(o.createdAt), o.customerName, o.customerPhone, o.customerEmail ?? '', addressLine(o.deliveryAddress), o.deliveryAddress.landmark ?? '', o.deliveryAddress.deliveryNotes ?? '', ORDER_STATUS_LABELS[o.status], PAYMENT_METHOD_LABELS[o.paymentMethod], PAYMENT_STATUS_LABELS[o.paymentStatus], itemCount(o.items), o.subtotal, o.deliveryFee, o.tip, originalOrderAmount(o), o.discount, o.total, o.items.map(itemLabel).join('; ')]),
     ]);
 
   return (
@@ -134,7 +135,7 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
                     <p className="text-xs font-semibold text-slate-800 truncate">{o.customerName}</p>
                     <p className="text-[11px] text-slate-500 truncate">{o.customerPhone}</p>
                   </div>
-                  <p className="text-xs text-slate-600">{o.items.reduce((s, i) => s + i.quantity, 0)} items · <span className="font-bold text-slate-900 tabular-nums">{formatMoney(o.total, sym)}</span></p>
+                  <p className="text-xs text-slate-600">{itemCount(o.items)} items · <span className="font-bold text-slate-900 tabular-nums">{formatMoney(o.total, sym)}</span></p>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <StatusBadge status={o.status} />
                     <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${PAYMENT_STATUS_STYLES[o.paymentStatus]}`}>{PAYMENT_STATUS_LABELS[o.paymentStatus]}</span>
@@ -196,7 +197,9 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
   const shortages = order.status === 'awaiting_transport_fee' && !order.stockDeducted
     ? order.items.filter(i => {
         const live = [...allProducts, ...mergedProducts].find(p => p.id === i.product.id);
-        return !live || live.stockCount < i.quantity;
+        // Full, half and quarter lines of a product share its stock.
+        const needed = order.items.reduce((s, x) => (x.product.id === i.product.id ? s + x.quantity : s), 0);
+        return !live || live.stockCount < needed;
       })
     : [];
 
@@ -270,7 +273,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
             {order.stockDeducted && !order.stockRestored && (
               <label className="flex items-center gap-2 text-xs text-rose-900">
                 <input type="checkbox" checked={restore} onChange={e => setRestore(e.target.checked)} />
-                Put the {order.items.reduce((s, i) => s + i.quantity, 0)} units back into stock (untick if the goods left the shop)
+                Put the {formatUnits(order.items.reduce((s, i) => s + i.quantity, 0))} units back into stock (untick if the goods left the shop)
               </label>
             )}
             <div className="flex gap-2">
@@ -343,12 +346,12 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
           </div>
           <div className="divide-y divide-slate-100 text-xs border border-slate-200 rounded-2xl px-3">
             {order.items.map((i, k) => {
-              const value = i.product.price * i.quantity;
+              const value = lineValue(i);
               // Product discounts are shown on the product's first line.
               const off = order.items.findIndex(x => x.product.id === i.product.id) === k ? productDiscount(order, i.product.id) : 0;
               return (
                 <div key={k} className="py-2 flex justify-between gap-3">
-                  <span>{i.quantity}× {i.product.name} <span className="text-slate-500">@ {formatMoney(i.product.price, sym)}</span>{i.listPrice !== undefined && i.listPrice !== i.product.price ? <span className="text-amber-800"> (special price; SP {formatMoney(i.listPrice, sym)})</span> : null}{i.overrideNote ? <span className="block text-[10px] text-amber-800">{i.overrideNote}</span> : null}{i.specialInstructions ? <em className="text-slate-500"> — {i.specialInstructions}</em> : null}</span>
+                  <span>{itemLabel(i)} <span className="text-slate-500">@ {formatMoney(i.product.price, sym)}{portionOf(i) !== 'full' ? ' per full unit' : ''}</span>{i.listPrice !== undefined && i.listPrice !== i.product.price ? <span className="text-amber-800"> (special price; SP {formatMoney(i.listPrice, sym)})</span> : null}{i.overrideNote ? <span className="block text-[10px] text-amber-800">{i.overrideNote}</span> : null}{i.specialInstructions ? <em className="text-slate-500"> — {i.specialInstructions}</em> : null}</span>
                   {off > 0 ? (
                     <span className="tabular-nums shrink-0 text-right">
                       <span className="line-through text-slate-400 mr-1.5">{formatMoney(value, sym)}</span>
@@ -427,8 +430,8 @@ const OrderChangeHistory: React.FC<{ edits: OrderEditRecord[]; sym: string }> = 
         <li key={e.id} className="p-2.5 rounded-xl border border-slate-200 text-[11px] space-y-1">
           <p className="font-semibold text-slate-900">{e.kind === 'created' ? 'Order created' : 'Order edited'} by {e.byName} · {formatDateTime(e.at)}</p>
           {e.reason && <p className="text-slate-600">Reason: {e.reason}</p>}
-          {e.before ? <SnapshotDiff before={e.before} after={e.after} sym={sym} /> : <p className="text-slate-600">{e.after.items.map(i => `${i.quantity}× ${i.name} @ ${formatMoney(i.price, sym)}`).join(', ')} · total {formatMoney(e.after.total, sym)}</p>}
-          {e.stockChanges.length > 0 && <p className="text-slate-500">Stock: {e.stockChanges.map(s => `${s.productName} ${s.delta > 0 ? '+' : ''}${s.delta}`).join(', ')}</p>}
+          {e.before ? <SnapshotDiff before={e.before} after={e.after} sym={sym} /> : <p className="text-slate-600">{e.after.items.map(i => `${snapLabel(i)} @ ${formatMoney(i.price, sym)}`).join(', ')} · total {formatMoney(e.after.total, sym)}</p>}
+          {e.stockChanges.length > 0 && <p className="text-slate-500">Stock: {e.stockChanges.map(s => `${s.productName} ${s.delta > 0 ? '+' : ''}${formatUnits(s.delta)}`).join(', ')}</p>}
           {e.overrides.length > 0 && <p className="text-amber-800">Limits overridden: {e.overrides.join('; ')}</p>}
           {(e.balanceDue > 0 && e.amountReceived > 0) && <p className="text-amber-800">Paid {formatMoney(e.amountReceived, sym)}; balance {formatMoney(e.balanceDue, sym)}</p>}
           {e.refundDue > 0 && <p className="text-violet-800">Paid {formatMoney(e.amountReceived, sym)}; refundable {formatMoney(e.refundDue, sym)}</p>}
@@ -438,20 +441,22 @@ const OrderChangeHistory: React.FC<{ edits: OrderEditRecord[]; sym: string }> = 
   </div>
 );
 
+const snapLabel = (i: OrderSnapshot['items'][number]) => `${i.name} – ${quantityLabel({ product: { unit: i.unit }, quantity: i.quantity, portion: i.portion })}`;
+
 const SnapshotDiff: React.FC<{ before: OrderSnapshot; after: OrderSnapshot; sym: string }> = ({ before, after, sym }) => {
   const lines: string[] = [];
-  const key = (i: OrderSnapshot['items'][number]) => i.productId;
+  const key = (i: OrderSnapshot['items'][number]) => `${i.productId}|${i.portion ?? 'full'}`;
   const b = new Map(before.items.map(i => [key(i), i]));
   const a = new Map(after.items.map(i => [key(i), i]));
   a.forEach((i, id) => {
     const o = b.get(id);
-    if (!o) lines.push(`Added ${i.quantity}× ${i.name} @ ${formatMoney(i.price, sym)}`);
+    if (!o) lines.push(`Added ${snapLabel(i)} @ ${formatMoney(i.price, sym)}`);
     else {
-      if (o.quantity !== i.quantity) lines.push(`${i.name}: quantity ${o.quantity} → ${i.quantity}`);
+      if (o.quantity !== i.quantity) lines.push(`${snapLabel(o)} → ${snapLabel(i).slice(i.name.length + 3)}`);
       if (o.price !== i.price) lines.push(`${i.name}: price ${formatMoney(o.price, sym)} → ${formatMoney(i.price, sym)}`);
     }
   });
-  b.forEach((o, id) => { if (!a.has(id)) lines.push(`Removed ${o.quantity}× ${o.name}`); });
+  b.forEach((o, id) => { if (!a.has(id)) lines.push(`Removed ${snapLabel(o)}`); });
   const money = (label: string, x: number, y: number) => { if (x !== y) lines.push(`${label}: ${formatMoney(x, sym)} → ${formatMoney(y, sym)}`); };
   money('Transportation', before.deliveryFee, after.deliveryFee);
   money('Extra charges', before.extraCharges, after.extraCharges);

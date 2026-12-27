@@ -12,6 +12,7 @@ import {
 } from '../../utils/format';
 import { OrderPaymentPanel, OrderUpdates } from './OrderPaymentPanel';
 import { orderRef } from '../../services/support';
+import { itemLabel, lineValue } from '../../utils/purchaseOptions';
 import { orderLevelLines, orderLineLabel, productDiscount } from '../../utils/discounts';
 
 const STEP_HINTS: Record<string, string> = {
@@ -195,11 +196,11 @@ export const LiveTrackingView: React.FC = () => {
           </h2>
           <div className="divide-y divide-slate-100 text-xs">
             {order.items.map((item, i) => {
-              const value = item.product.price * item.quantity;
+              const value = lineValue(item);
               const off = order.items.findIndex(x => x.product.id === item.product.id) === i ? productDiscount(order, item.product.id) : 0;
               return (
                 <div key={i} className="py-2 flex justify-between gap-3">
-                  <span className="text-slate-800">{item.quantity}× {item.product.name}</span>
+                  <span className="text-slate-800">{itemLabel(item)}</span>
                   {off > 0 ? (
                     <span className="tabular-nums text-right shrink-0">
                       <span className="line-through text-slate-400 mr-1.5" aria-label="Original price">{storeProfile.currencySymbol}{value.toLocaleString()}</span>

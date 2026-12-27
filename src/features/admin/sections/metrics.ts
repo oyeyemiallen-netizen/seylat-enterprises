@@ -1,4 +1,5 @@
 import { Order, Product } from '../../../types';
+import { lineValue } from '../../../utils/purchaseOptions';
 import { toTime } from '../../../utils/format';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -52,7 +53,7 @@ export function bestSellers(orders: Order[], max = 5) {
     o.items.forEach(i => {
       const row = map.get(i.product.id) ?? { id: i.product.id, name: i.product.name, units: 0, revenue: 0 };
       row.units += i.quantity;
-      row.revenue += i.quantity * i.product.price;
+      row.revenue += lineValue(i);
       map.set(i.product.id, row);
     });
   });

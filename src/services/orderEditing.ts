@@ -14,6 +14,7 @@ import {
   StoreProfile,
   UserProfile,
 } from '../types';
+import { countOf, formatUnits, lineValue, portionOf } from '../utils/purchaseOptions';
 import { Actor, historyEntry, inventoryEntry, newOrderNumber, OperationError, reserveStock } from './operations';
 import { computeDiscount, DiscountRequest, originalOrderAmount } from '../utils/discounts';
 import { addressLine, formatMoney, nowIso } from '../utils/format';
@@ -60,7 +61,7 @@ const whole = (n: number) => Math.round(Number.isFinite(n) ? n : 0);
 
 /** Totals for a draft, worked out the same way as for app orders (discounts only ever come off products). */
 export function draftTotals(draft: Pick<OrderDraft, 'items' | 'deliveryFee' | 'charges' | 'discountRequests' | 'tip'>): DraftTotals {
-  const subtotal = whole(draft.items.reduce((s, i) => s + i.product.price * i.quantity, 0));
+  const subtotal = whole(draft.items.reduce((s, i) => s + lineValue(i), 0));
   const { lines, total: discount } = computeDiscount(draft.items, draft.discountRequests);
   const deliveryFee = Math.max(0, whole(draft.deliveryFee ?? 0));
   const extraCharges = whole(draft.charges.reduce((s, c) => s + c.amount, 0));
@@ -105,6 +106,7 @@ export function snapshotOf(o: { items: CartItem[]; subtotal: number; deliveryFee
       productId: i.product.id,
       name: i.product.name,
       quantity: i.quantity,
+      ...(portionOf(i) !== 'full' ? { portion: portionOf(i) } : {}),
       price: i.product.price,
       ...(i.listPrice !== undefined && i.listPrice !== i.product.price ? { listPrice: i.listPrice } : {}),
       ...(i.product.unit ? { unit: i.product.unit } : {}),
@@ -128,7 +130,7 @@ export function draftProblems(draft: OrderDraft, totals: DraftTotals): string[] 
   if (draft.items.length === 0) p.push('Add at least one product.');
   if (draft.items.length > MAX_ORDER_LINES) p.push(`An order can have at most ${MAX_ORDER_LINES} lines.`);
   draft.items.forEach(i => {
-    if (!Number.isInteger(i.quantity) || i.quantity < 1) p.push(`Enter a whole quantity of 1 or more for ${i.product.name}.`);
+    if (!Number.isInteger(countOf(i)) || countOf(i) < 1) p.push(`Enter a whole quantity of 1 or more for ${i.product.name}.`);
     if (!Number.isInteger(i.product.price) || i.product.price < 0) p.push(`Enter a whole naira price for ${i.product.name}.`);
   });
   draft.charges.forEach(c => {
@@ -152,7 +154,8 @@ const qtyMap = (items: CartItem[]) => {
 const cleanItems = (items: CartItem[]): CartItem[] =>
   items.map(i => ({
     product: { ...i.product, price: whole(i.product.price) },
-    quantity: whole(i.quantity),
+    quantity: i.quantity,
+    ...(portionOf(i) !== 'full' ? { portion: portionOf(i) } : {}),
     ...(i.specialInstructions ? { specialInstructions: i.specialInstructions } : {}),
     ...(i.listPrice !== undefined && whole(i.listPrice) !== whole(i.product.price) ? { listPrice: whole(i.listPrice) } : {}),
     ...(i.overrideNote?.trim() ? { overrideNote: i.overrideNote.trim().slice(0, 200) } : {}),
@@ -220,7 +223,7 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
       const name = after.get(id)?.name ?? before.get(id)?.name ?? id;
       if (!ps.exists()) { if (delta > 0) shortages.push(`${name} no longer exists`); return; }
       const stock = (ps.data() as { stockCount: number }).stockCount;
-      if (delta > 0 && stock < delta) shortages.push(`${name}: ${stock} in stock, ${delta} more needed`);
+      if (delta > 0 && stock < delta) shortages.push(`${name}: ${formatUnits(stock)} in stock, ${formatUnits(delta)} more needed`);
       stockChanges.push({ productId: id, productName: name, delta: -delta });
     });
     if (shortages.length) throw new OperationError(`Not enough stock — ${shortages.join('; ')}. Restock first (Inventory) or lower the quantity.`);
@@ -240,7 +243,7 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
       const next = p.stockCount - delta;
       tx.update(productRefs[k], { stockCount: next, inStock: next > 0, stockUpdatedAt: at, updatedAt: at });
       const log = inventoryEntry(actor, { id, name: p.name }, delta > 0 ? 'order_deduction' : 'order_restoration', p.stockCount, next, {
-        orderId, orderNumber: order.orderNumber, reason: `Order edited: ${delta > 0 ? `${delta} added` : `${-delta} removed`}`,
+        orderId, orderNumber: order.orderNumber, reason: `Order edited: ${delta > 0 ? `${formatUnits(delta)} added` : `${formatUnits(-delta)} removed`}`,
       });
       tx.set(log.ref, log.data);
     });

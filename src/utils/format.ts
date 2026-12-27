@@ -1,3 +1,4 @@
+import { canBeBought } from './purchaseOptions';
 import { DeliveryAddress, Order, OrderStatus, PaymentMethod, PaymentStatus, Product } from '../types';
 
 export const nowIso = () => new Date().toISOString();
@@ -172,7 +173,7 @@ export const isProductActive = (p: Product) => p.active !== false;
 /** Has a confirmed selling price (imported items without one stay hidden until staff price them). */
 export const hasConfirmedPrice = (p: Product) => p.needsPrice !== true && p.price > 0;
 
-export const isProductAvailable = (p: Product) => isProductActive(p) && hasConfirmedPrice(p) && p.inStock && p.stockCount > 0;
+export const isProductAvailable = (p: Product) => isProductActive(p) && hasConfirmedPrice(p) && p.inStock && canBeBought(p);
 
 /** What customers may see and buy. */
 export const isProductForSale = isProductAvailable;

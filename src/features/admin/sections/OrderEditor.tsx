@@ -1,9 +1,10 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { AlertTriangle, BadgePercent, Check, ListMinus, Loader2, Minus, PackagePlus, Plus, ReceiptText, SlidersHorizontal, Trash2, Truck, UserPlus, Users, X } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
-import { CartItem, DeliveryAddress, DiscountType, Order, PaymentMethod, Product, UserProfile } from '../../../types';
+import { CartItem, DeliveryAddress, DiscountType, Order, PaymentMethod, Portion, Product, UserProfile } from '../../../types';
 import { addressLine, formatMoney, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '../../../utils/format';
 import { describeDiscount, discountValueProblem } from '../../../utils/discounts';
+import { countOf, enabledPortions, formatUnits, lineKey, lineValue, PORTION_NAMES, PORTION_SIZE, PORTIONS, portionLabel, portionOf, portionPrice } from '../../../utils/purchaseOptions';
 import { wholesaleUnitOf } from '../../../utils/wholesaleUnits';
 import {
   createStaffOrder,
@@ -102,14 +103,23 @@ export const OrderEditor: React.FC<Props> = props => {
 
   const addProduct = (p: Product) => {
     setItems(items => {
-      const k = items.findIndex(i => i.product.id === p.id);
-      if (k >= 0) return items.map((i, n) => (n === k ? { ...i, quantity: i.quantity + 1 } : i));
+      const portion = enabledPortions(p)[0];
+      const k = items.findIndex(i => i.product.id === p.id && portionOf(i) === portion);
+      if (k >= 0) return items.map((i, n) => (n === k ? { ...i, quantity: i.quantity + PORTION_SIZE[portion] } : i));
       const special = specialPrice(p.id);
-      return [...items, { product: { ...p, price: special ?? p.price }, quantity: 1, ...(special !== undefined && special !== p.price ? { listPrice: p.price } : {}) }];
+      return [...items, { product: { ...p, price: special ?? p.price }, quantity: PORTION_SIZE[portion], ...(portion !== 'full' ? { portion } : {}), ...(special !== undefined && special !== p.price ? { listPrice: p.price } : {}) }];
     });
   };
 
-  const setLineQty = (k: number, q: number) => setItems(items => items.map((i, n) => (n === k ? { ...i, quantity: Math.max(1, Math.round(q) || 1) } : i)));
+  const setLineQty = (k: number, q: number) => setItems(items => items.map((i, n) => (n === k ? { ...i, quantity: Math.max(1, Math.round(q) || 1) * PORTION_SIZE[portionOf(i)] } : i)));
+  /** Switches a line between full, half and quarter, keeping the count; joins an identical line if there is one. */
+  const setLinePortion = (k: number, portion: Portion) => setItems(items => {
+    const { portion: _old, ...line } = items[k];
+    const next: CartItem = { ...line, quantity: countOf(items[k]) * PORTION_SIZE[portion], ...(portion !== 'full' ? { portion } : {}) };
+    const twin = items.findIndex((i, n) => n !== k && lineKey(i) === lineKey(next) && i.product.price === next.product.price);
+    if (twin < 0) return items.map((i, n) => (n === k ? next : i));
+    return items.map((i, n) => (n === twin ? { ...i, quantity: i.quantity + next.quantity } : i)).filter((_, n) => n !== k);
+  });
   const setLinePrice = (k: number, raw: string) => setItems(items => items.map((i, n) => {
     if (n !== k) return i;
     const price = Math.max(0, Math.round(Number(raw) || 0));
@@ -281,28 +291,39 @@ export const OrderEditor: React.FC<Props> = props => {
                     <div className="flex-1 min-w-0">
                       <p className="text-sm font-bold text-slate-900">{i.product.name}</p>
                       <p className="text-[11px] text-slate-500">
-                        Per {wholesaleUnitOf(i.product).toLowerCase()} · {p ? `${p.stockCount} in stock` : 'no longer in the catalogue'}{p?.active === false ? ' · hidden from shop' : ''}
+                        Per {wholesaleUnitOf(i.product).toLowerCase()} · {p ? `${formatUnits(p.stockCount)} in stock` : 'no longer in the catalogue'}{p?.active === false ? ' · hidden from shop' : ''}
                         {max ? ` · limit ${max}${agreement?.limits.some(l => l.productId === i.product.id) ? ' (customer quota)' : ''}` : ''}
                       </p>
                     </div>
                     <button type="button" onClick={() => removeLines([k])} className="min-h-[34px] min-w-[34px] rounded-lg text-rose-600 hover:bg-rose-50 flex items-center justify-center" aria-label={`Remove ${i.product.name}`} title="Remove"><Trash2 className="w-4 h-4" /></button>
                   </div>
                   <div className="flex flex-wrap items-end gap-3">
+                    {(() => {
+                      const choices = PORTIONS.filter(x => x === portionOf(i) || (p && enabledPortions(p).includes(x)));
+                      return choices.length > 1 && (
+                        <label>
+                          <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">Sold as</span>
+                          <select value={portionOf(i)} onChange={e => setLinePortion(k, e.target.value as Portion)} className="p-2 text-sm border border-slate-200 rounded-xl bg-white" aria-label={`Full, half or quarter of ${i.product.name}`}>
+                            {choices.map(x => <option key={x} value={x}>{PORTION_NAMES[x]}</option>)}
+                          </select>
+                        </label>
+                      );
+                    })()}
                     <div>
-                      <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">Quantity</span>
+                      <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">{portionOf(i) === 'full' ? 'Quantity' : portionOf(i) === 'half' ? 'Number of halves' : 'Number of quarters'}</span>
                       <div className="inline-flex items-center border border-slate-200 rounded-xl">
-                        <button type="button" onClick={() => setLineQty(k, i.quantity - 1)} className="min-h-[38px] min-w-[38px] flex items-center justify-center" aria-label={`Decrease ${i.product.name}`}><Minus className="w-3.5 h-3.5" /></button>
-                        <input data-qty type="number" min={1} value={i.quantity} onChange={e => setLineQty(k, Number(e.target.value))} className="w-16 text-center text-sm font-bold tabular-nums border-x border-slate-200 py-2" aria-label={`Quantity of ${i.product.name}`} />
-                        <button type="button" onClick={() => setLineQty(k, i.quantity + 1)} className="min-h-[38px] min-w-[38px] flex items-center justify-center" aria-label={`Increase ${i.product.name}`}><Plus className="w-3.5 h-3.5" /></button>
+                        <button type="button" onClick={() => setLineQty(k, countOf(i) - 1)} className="min-h-[38px] min-w-[38px] flex items-center justify-center" aria-label={`Decrease ${i.product.name}`}><Minus className="w-3.5 h-3.5" /></button>
+                        <input data-qty type="number" min={1} value={countOf(i)} onChange={e => setLineQty(k, Number(e.target.value))} className="w-16 text-center text-sm font-bold tabular-nums border-x border-slate-200 py-2" aria-label={`Quantity of ${i.product.name}`} />
+                        <button type="button" onClick={() => setLineQty(k, countOf(i) + 1)} className="min-h-[38px] min-w-[38px] flex items-center justify-center" aria-label={`Increase ${i.product.name}`}><Plus className="w-3.5 h-3.5" /></button>
                       </div>
                     </div>
                     <label>
-                      <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">Price per {wholesaleUnitOf(i.product).toLowerCase()} ({sym})</span>
+                      <span className="block text-[10px] font-semibold text-slate-500 mb-0.5">Price per {portionOf(i) !== 'full' ? 'full ' : ''}{wholesaleUnitOf(i.product).toLowerCase()} ({sym})</span>
                       <input type="number" min={0} value={i.product.price} onChange={e => setLinePrice(k, e.target.value)} className="w-28 p-2 text-sm border border-slate-200 rounded-xl tabular-nums" aria-label={`Price of ${i.product.name}`} />
                     </label>
                     <div className="ml-auto text-right">
-                      <span className="block text-[10px] text-slate-500">Line total</span>
-                      <strong className="text-sm tabular-nums">{formatMoney(i.product.price * i.quantity, sym)}</strong>
+                      <span className="block text-[10px] text-slate-500">{portionOf(i) === 'full' ? 'Line total' : `${countOf(i)} × ${portionLabel(portionOf(i), i.product.unit).toLowerCase()} at ${formatMoney(portionPrice(i.product.price, portionOf(i)), sym)}`}</span>
+                      <strong className="text-sm tabular-nums">{formatMoney(lineValue(i), sym)}</strong>
                     </div>
                   </div>
                   {catalogue !== undefined && catalogue !== i.product.price && (
@@ -311,10 +332,10 @@ export const OrderEditor: React.FC<Props> = props => {
                   {over && (
                     <label className="flex items-start gap-2 text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
                       <input type="checkbox" checked={overridden.has(i.product.id)} onChange={() => setOverridden(s => { const n = new Set(s); n.has(i.product.id) ? n.delete(i.product.id) : n.add(i.product.id); return n; })} />
-                      <span><strong>Override:</strong> {total} is over the normal limit of {max}. Tick to allow it for this order (recorded with your name).</span>
+                      <span><strong>Override:</strong> {formatUnits(total)} is over the normal limit of {max}. Tick to allow it for this order (recorded with your name).</span>
                     </label>
                   )}
-                  {short && <p className="text-[11px] text-rose-700 flex gap-1"><AlertTriangle className="w-3.5 h-3.5 shrink-0" /> Only {p?.stockCount ?? 0} in stock; {extra} more needed. Restock first or lower the quantity.</p>}
+                  {short && <p className="text-[11px] text-rose-700 flex gap-1"><AlertTriangle className="w-3.5 h-3.5 shrink-0" /> Only {formatUnits(p?.stockCount ?? 0)} in stock; {formatUnits(extra)} more needed. Restock first or lower the quantity.</p>}
                 </div>
               );
             })}
@@ -340,9 +361,9 @@ export const OrderEditor: React.FC<Props> = props => {
                     <Plus className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     <span className="flex-1 min-w-0">
                       <span className="font-semibold text-slate-900">{p.name}</span>
-                      <span className="text-slate-500"> · {formatMoney(sp ?? p.price, sym)} per {wholesaleUnitOf(p).toLowerCase()}{sp !== undefined ? ' (special)' : ''} · {p.stockCount} in stock{p.active === false ? ' · hidden' : ''}</span>
+                      <span className="text-slate-500"> · {formatMoney(sp ?? p.price, sym)} per {wholesaleUnitOf(p).toLowerCase()}{sp !== undefined ? ' (special)' : ''} · {formatUnits(p.stockCount)} in stock{p.active === false ? ' · hidden' : ''}</span>
                     </span>
-                    {inOrder ? <span className="text-[10px] font-bold text-emerald-800">{inOrder} in order</span> : null}
+                    {inOrder ? <span className="text-[10px] font-bold text-emerald-800">{formatUnits(inOrder)} in order</span> : null}
                   </button>
                 );
               })}

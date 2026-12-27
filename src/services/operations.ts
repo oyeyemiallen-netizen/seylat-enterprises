@@ -1,6 +1,7 @@
 import { arrayUnion, collection, deleteDoc, doc, getDoc, runTransaction, writeBatch, setDoc, DocumentReference, WriteBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import { guessWholesaleUnit } from '../utils/wholesaleUnits';
+import { enabledPortions, formatUnits, isQuarterStep, countOf, lineValue, minUnits, portionLabel, portionOf, unitsLabel } from '../utils/purchaseOptions';
 import {
   CartItem,
   CustomerAgreement,
@@ -92,19 +93,23 @@ export function findCartProblems(cart: CartItem[], products: Product[], limits?:
   const byId = new Map(products.map(p => [p.id, p]));
   const ordered = new Map<string, number>();
   cart.forEach(i => ordered.set(i.product.id, (ordered.get(i.product.id) ?? 0) + i.quantity));
-  const problems: string[] = [];
+  const problems = new Set<string>();
   for (const item of cart) {
     const live = byId.get(item.product.id);
-    if (!live || live.active === false) problems.push(`${item.product.name} is no longer available.`);
-    else if (!live.inStock || live.stockCount <= 0) problems.push(`${live.name} is out of stock.`);
-    else if (item.quantity > live.stockCount) problems.push(`Only ${live.stockCount} × ${live.name} left in stock.`);
+    const total = ordered.get(item.product.id) ?? 0; // full units, across full, half and quarter lines
+    if (!live || live.active === false) problems.add(`${item.product.name} is no longer available.`);
+    else if (!live.inStock || live.stockCount <= 0) problems.add(`${live.name} is out of stock.`);
+    else if (!enabledPortions(live).includes(portionOf(item))) problems.add(`${live.name} is no longer sold as a ${portionLabel(portionOf(item), live.unit).toLowerCase()}. Remove it and choose another quantity.`);
+    else if (!(item.quantity > 0) || !Number.isInteger(countOf(item))) problems.add(`Choose the quantity of ${live.name} again.`);
+    else if (total > live.stockCount) problems.add(`Only ${unitsLabel(live.stockCount, live.unit)} of ${live.name} left in stock.`);
+    else if (total < minUnits(live)) problems.add(`The minimum order for ${live.name} is ${unitsLabel(minUnits(live), live.unit)}.`);
     else {
       // The customer's own quota replaces the normal max per order; staff can override either on the order.
       const max = limits?.get(live.id) ?? live.maxPerOrder;
-      if (max !== undefined && max > 0 && (ordered.get(live.id) ?? 0) > max) problems.push(`You can order at most ${max} × ${live.name} at a time. Contact Seylat Enterprises for a larger quantity.`);
+      if (max !== undefined && max > 0 && total > max) problems.add(`You can order at most ${unitsLabel(max, live.unit)} of ${live.name} at a time. Contact Seylat Enterprises for a larger quantity.`);
     }
   }
-  return problems;
+  return [...problems];
 }
 
 /**
@@ -122,11 +127,12 @@ export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
     return {
       product: { ...live },
       quantity: item.quantity,
+      ...(portionOf(item) !== 'full' ? { portion: portionOf(item) } : {}),
       ...(item.specialInstructions ? { specialInstructions: item.specialInstructions } : {}),
     };
   });
 
-  const subtotal = Math.round(items.reduce((sum, i) => sum + i.product.price * i.quantity, 0));
+  const subtotal = Math.round(items.reduce((sum, i) => sum + lineValue(i), 0));
   const tip = Math.max(0, Math.round(input.tip));
 
   // The customer's special account discount, read fresh so the amount matches what the database
@@ -364,7 +370,7 @@ export function reserveStock(
     seen.add(id);
     if (!snap.exists()) { shortages.push(`${order.items[idx].product.name} no longer exists`); return; }
     const p = snap.data() as Product;
-    if (p.stockCount < needed.get(id)!) shortages.push(`${p.name}: ${p.stockCount} in stock, ${needed.get(id)} ordered`);
+    if (p.stockCount < needed.get(id)!) shortages.push(`${p.name}: ${formatUnits(p.stockCount)} in stock, ${formatUnits(needed.get(id)!)} ordered`);
   });
   if (shortages.length) throw new OperationError(`Not enough stock — ${shortages.join('; ')}.`);
   seen.clear();
@@ -687,8 +693,8 @@ export type StockAdjustment = 'restock' | 'reduction' | 'correction';
 
 /** Adds, removes or corrects stock and records the movement, in one transaction. */
 export async function adjustStock(productId: string, kind: StockAdjustment, quantity: number, reason: string, actor: Actor): Promise<number> {
-  if (!Number.isFinite(quantity) || quantity < 0 || !Number.isInteger(quantity)) {
-    throw new OperationError('Enter a whole number of units.');
+  if (!Number.isFinite(quantity) || quantity < 0 || !isQuarterStep(quantity)) {
+    throw new OperationError('Enter a whole number, or a part in quarters (0.25, 0.5 or 0.75).');
   }
   return runTransaction(db, async tx => {
     const ref = doc(db, 'products', productId);
@@ -696,7 +702,7 @@ export async function adjustStock(productId: string, kind: StockAdjustment, quan
     if (!snap.exists()) throw new OperationError('Product not found.');
     const p = snap.data() as Product;
     const after = kind === 'restock' ? p.stockCount + quantity : kind === 'reduction' ? p.stockCount - quantity : quantity;
-    if (after < 0) throw new OperationError(`Cannot remove ${quantity}; only ${p.stockCount} in stock.`);
+    if (after < 0) throw new OperationError(`Cannot remove ${formatUnits(quantity)}; only ${formatUnits(p.stockCount)} in stock.`);
     if (after === p.stockCount) throw new OperationError('That would not change the stock level.');
     const at = nowIso();
     tx.update(ref, { stockCount: after, inStock: after > 0, stockUpdatedAt: at, updatedAt: at });

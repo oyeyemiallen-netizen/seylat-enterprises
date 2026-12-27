@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
-import { Product, ProductCategory, UNCATEGORIZED } from '../../types';
+import { PurchaseOptions, Product, ProductCategory, UNCATEGORIZED } from '../../types';
+import { enabledPortions, isQuarterStep, PORTION_NAMES, PORTION_SIZE, PORTIONS, portionPrice, toQuarter, unitsLabel } from '../../utils/purchaseOptions';
 import { guessWholesaleUnit, isWholesaleUnit, WHOLESALE_UNITS, WholesaleUnit } from '../../utils/wholesaleUnits';
 import { UNCATEGORIZED_LABEL } from '../../data/categories';
 import { useApp } from '../../context/AppContext';
@@ -108,6 +109,12 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
   const [lowStockThreshold, setLowStockThreshold] = useState(productToEdit?.lowStockThreshold?.toString() || '');
   // Normal purchasing limit per order (empty = no limit). Customer quotas and staff overrides take precedence.
   const [maxPerOrder, setMaxPerOrder] = useState(productToEdit?.maxPerOrder?.toString() || '');
+  // Which quantities customers can buy. A product without a choice yet is sold in full only.
+  const [options, setOptions] = useState<PurchaseOptions>(() => {
+    const on = enabledPortions(productToEdit ?? {});
+    return { full: on.includes('full'), half: on.includes('half'), quarter: on.includes('quarter') };
+  });
+  const [minPerOrder, setMinPerOrder] = useState(productToEdit?.minPerOrder ? String(productToEdit.minPerOrder) : '');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [name, setName] = useState(productToEdit?.name || '');
@@ -163,7 +170,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
   };
 
   const handleStockIncrement = (amount: number) => {
-    const current = parseInt(stockCount) || 0;
+    const current = parseFloat(stockCount) || 0;
     const nextVal = Math.max(0, current + amount);
     setStockCount(nextVal.toString());
     if (nextVal > 0) setInStock(true);
@@ -194,7 +201,26 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
     // 0 means no limit (so a limit can be cleared on an existing product).
     const parsedMax = maxPerOrder.trim() ? Math.max(0, parseInt(maxPerOrder) || 0) : 0;
     const parsedPrepTime = parseInt(prepTimeMinutes) || 5;
-    const parsedStock = Math.max(0, parseInt(stockCount) || 0);
+    const parsedStock = Math.max(0, toQuarter(parseFloat(stockCount) || 0));
+    if (!PORTIONS.some(x => options[x])) {
+      setUploadError('Switch on at least one purchase option: full, half or quarter.');
+      return;
+    }
+    const smallest = Math.min(...PORTIONS.filter(x => options[x]).map(x => PORTION_SIZE[x]));
+    const parsedMin = minPerOrder.trim() ? parseFloat(minPerOrder) : 0;
+    if (!Number.isFinite(parsedMin) || parsedMin < 0 || !isQuarterStep(parsedMin) || !Number.isInteger(parsedMin / smallest)) {
+      setUploadError(`The minimum purchase must be a multiple of ${smallest}, the smallest option switched on. Leave it empty for no minimum.`);
+      return;
+    }
+    if (parsedMax > 0 && parsedMin > parsedMax) {
+      setUploadError('The minimum purchase cannot be more than the maximum per order.');
+      return;
+    }
+    // Saved only when it says something new, so untouched products keep their record as it is.
+    const optionFields = {
+      ...(options.half || options.quarter || !options.full || productToEdit?.purchaseOptions ? { purchaseOptions: options } : {}),
+      ...(parsedMin > 0 || productToEdit?.minPerOrder ? { minPerOrder: parsedMin } : {}),
+    };
     const isAvailable = inStock && parsedStock > 0;
 
     setSaving(true);
@@ -226,6 +252,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
         active,
         lowStockThreshold: parsedThreshold,
         ...(parsedMax > 0 || productToEdit.maxPerOrder ? { maxPerOrder: parsedMax } : {}),
+        ...optionFields,
         }, actor);
         await cleanUp(productToEdit.id, savedImage);
         return true;
@@ -252,6 +279,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
         active,
         ...(parsedThreshold !== undefined ? { lowStockThreshold: parsedThreshold } : {}),
         ...(parsedMax > 0 ? { maxPerOrder: parsedMax } : {}),
+        ...optionFields,
       }, actor).then(() => true), 'Product added to catalogue');
     }
     setSaving(false);
@@ -377,7 +405,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  SP – Selling price ({storeProfile.currencySymbol})
+                  SP – Price of one full {unit.toLowerCase()} ({storeProfile.currencySymbol})
                 </label>
                 <input
                   type="number"
@@ -392,16 +420,17 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Quantity in Stock *
+                  Stock (full {unit.toLowerCase()}s) *
                 </label>
                 <input
                   type="number"
                   min="0"
+                  step="0.25"
                   required
                   value={stockCount}
                   onChange={e => {
                     setStockCount(e.target.value);
-                    if (parseInt(e.target.value) > 0) setInStock(true);
+                    if (parseFloat(e.target.value) > 0) setInStock(true);
                   }}
                   className="w-full text-xs sm:text-sm p-2 bg-white border border-slate-200 rounded-xl focus:border-emerald-600 focus:outline-none tabular-nums font-bold text-emerald-950"
                 />
@@ -430,6 +459,35 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
               ))}
             </div>
           </div>
+
+          {/* Full, half and quarter */}
+          <fieldset className="p-3.5 bg-amber-50/60 rounded-2xl border border-amber-200 space-y-3">
+            <legend className="sr-only">Purchase options</legend>
+            <div>
+              <span className="text-xs font-bold uppercase tracking-wider text-emerald-950 block">Purchase options</span>
+              <p className="text-[11px] text-slate-600 mt-0.5">Choose what customers can buy. Switch on half or quarter only if this {unit.toLowerCase()} can really be divided.</p>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              {PORTIONS.map(x => {
+                const sp = Math.round(parseFloat(price));
+                return (
+                  <label key={x} className={`p-2.5 rounded-xl border-2 cursor-pointer ${options[x] ? 'border-emerald-600 bg-white' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
+                    <span className="flex items-center gap-1.5 text-xs font-bold">
+                      <input type="checkbox" checked={options[x]} onChange={e => setOptions(o => ({ ...o, [x]: e.target.checked }))} className="w-4 h-4 rounded text-emerald-600 focus:ring-0" />
+                      {PORTION_NAMES[x]} ({PORTION_SIZE[x]})
+                    </span>
+                    <span className="block mt-1 text-xs font-semibold tabular-nums">{sp > 0 ? `${storeProfile.currencySymbol}${portionPrice(sp, x).toLocaleString()}` : 'No price yet'}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <label className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-700">
+              <span>Minimum purchase (full {unit.toLowerCase()}s)</span>
+              <input type="number" min={0} step={0.25} value={minPerOrder} onChange={e => setMinPerOrder(e.target.value)} placeholder="None" aria-label="Minimum purchase quantity" className="w-20 p-2 text-xs border border-slate-200 rounded-lg bg-white" />
+              {parseFloat(minPerOrder) > 0 && <span className="font-medium text-slate-500">= {unitsLabel(parseFloat(minPerOrder), unit)}</span>}
+            </label>
+            <p className="text-[11px] text-slate-500">Half and quarter prices are worked out from the SP. Selling a half takes 0.5 from stock, a quarter takes 0.25.</p>
+          </fieldset>
 
           {/* Prep time & Badge */}
           <div className="grid grid-cols-2 gap-3">

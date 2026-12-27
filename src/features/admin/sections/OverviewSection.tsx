@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { Package, Users, ShoppingBag, Clock, Truck, CheckCircle2, AlertTriangle, PackageX, Wallet, TrendingUp, Receipt, Loader2 } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
+import { formatUnits } from '../../../utils/purchaseOptions';
 import { formatDateTime, formatMoney, isOrderOpen, PAYMENT_STATUS_LABELS } from '../../../utils/format';
 import { Card, SectionHeader, StatCard, StatusBadge, EmptyState } from './ui';
 import { bestSellers, dailySeries, lowStockOf, outOfStockOf, salesSummary } from './metrics';
@@ -99,7 +100,7 @@ export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrde
                 {top.map((t, i) => (
                   <li key={t.id} className="flex items-center justify-between gap-2">
                     <span className="truncate"><span className="font-bold text-slate-400 mr-1.5">{i + 1}.</span>{t.name}</span>
-                    <span className="font-bold tabular-nums shrink-0">{t.units} sold</span>
+                    <span className="font-bold tabular-nums shrink-0">{formatUnits(t.units)} sold</span>
                   </li>
                 ))}
               </ol>
@@ -141,7 +142,7 @@ export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrde
                 <li key={p.id} className="flex items-center justify-between gap-2">
                   <span className="truncate">{p.name}</span>
                   <span className={`font-bold tabular-nums shrink-0 ${p.stockCount <= 0 ? 'text-rose-700' : 'text-amber-700'}`}>
-                    {p.stockCount <= 0 ? 'Out' : `${p.stockCount} left`}
+                    {p.stockCount <= 0 ? 'Out' : `${formatUnits(p.stockCount)} left`}
                   </span>
                 </li>
               ))}

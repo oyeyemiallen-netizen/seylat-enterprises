@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BarChart3, Download, Tag } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
+import { formatUnits } from '../../../utils/purchaseOptions';
 import { downloadCsv, formatDateTime, formatMoney, PAYMENT_METHOD_LABELS } from '../../../utils/format';
 import { PaymentMethod } from '../../../types';
 import { Btn, Card, SectionHeader } from './ui';
@@ -72,7 +73,7 @@ export const ReportsSection: React.FC = () => {
             <table className="w-full text-xs">
               <thead><tr className="text-left text-[10px] uppercase text-slate-500"><th className="py-1">Product</th><th className="py-1 text-right">Units</th><th className="py-1 text-right">Revenue</th></tr></thead>
               <tbody className="divide-y divide-slate-100">
-                {top.map(t => <tr key={t.id}><td className="py-1.5">{t.name}</td><td className="py-1.5 text-right tabular-nums">{t.units}</td><td className="py-1.5 text-right tabular-nums">{formatMoney(t.revenue, sym)}</td></tr>)}
+                {top.map(t => <tr key={t.id}><td className="py-1.5">{t.name}</td><td className="py-1.5 text-right tabular-nums">{formatUnits(t.units)}</td><td className="py-1.5 text-right tabular-nums">{formatMoney(t.revenue, sym)}</td></tr>)}
               </tbody>
             </table>
           )}

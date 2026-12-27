@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Plus, Minus, Trash2, ArrowRight, Bike, AlertTriangle } from 'lucide-react';
 import { isProductAvailable } from '../../utils/format';
+import { countOf, itemLabel, lineKey, lineValue, maxCount, portionLabel, portionOf, portionPrice, unitsLabel, unitsOf, unitWord } from '../../utils/purchaseOptions';
+import { findCartProblems } from '../../services/operations';
 import { accountDiscountLine, orderLineLabel } from '../../utils/discounts';
 import { CheckoutModal } from './CheckoutModal';
 import { QuantityInput } from '../../components/QuantityInput';
+import { CartItem } from '../../types';
 import { ProductImage } from '../../components/ProductImage';
-import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 /** Cart tab: items in the delivery bag, charges, and the way into checkout. */
 export const CartView: React.FC = () => {
@@ -20,13 +22,17 @@ export const CartView: React.FC = () => {
     storeProfile,
     showToast,
     myDiscount,
+    allProducts,
   } = useApp();
 
   const [tipRate, setTipRate] = useState<number>(0);
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false);
 
+  // Stock, minimum and maximum are checked per product across its full, half and quarter lines.
+  const problemOf = (item: CartItem) => (isProductAvailable(item.product) ? findCartProblems(cart.filter(l => l.product.id === item.product.id), allProducts)[0] : 'Out of stock. Remove to continue');
+  const mostOf = (item: CartItem) => maxCount(item.product.stockCount, unitsOf(cart, item.product.id) - item.quantity, portionOf(item));
   const tipAmount = Math.round(cartSubtotal * tipRate);
-  const hasStockProblem = cart.some(item => !isProductAvailable(item.product) || item.quantity > item.product.stockCount);
+  const hasStockProblem = cart.some(item => problemOf(item) !== undefined);
 
   // The customer's own account discount, if staff gave them one. Applied again (and checked by the server) when the order is placed.
   const accountDiscount = accountDiscountLine(myDiscount, Math.round(cartSubtotal));
@@ -73,7 +79,7 @@ export const CartView: React.FC = () => {
             ) : (
               cart.map(item => (
                 <div 
-                  key={item.product.id}
+                  key={lineKey(item)}
                   className="p-3 bg-white rounded-xl border border-slate-200/90 flex gap-3 items-start"
                 >
                   <ProductImage
@@ -84,11 +90,11 @@ export const CartView: React.FC = () => {
                   />
                   <div className="flex-1 min-w-0">
                     <div className="flex items-start justify-between gap-2">
-                      <h4 className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
-                        {item.product.name}
+                      <h4 className="text-xs sm:text-sm font-semibold text-slate-900 line-clamp-2">
+                        {itemLabel(item)}
                       </h4>
                       <button
-                        onClick={() => removeFromCart(item.product.id)}
+                        onClick={() => removeFromCart(item.product.id, portionOf(item))}
                         className="text-slate-400 hover:text-rose-600 p-1"
                         aria-label="Remove item"
                       >
@@ -97,14 +103,12 @@ export const CartView: React.FC = () => {
                     </div>
 
                     <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                      {storeProfile.currencySymbol}{item.product.price.toLocaleString()} per {wholesaleUnitOf(item.product).toLowerCase()}
+                      {storeProfile.currencySymbol}{portionPrice(item.product.price, portionOf(item)).toLocaleString()} per {portionOf(item) === 'full' ? unitWord(item.product.unit) : portionLabel(portionOf(item), item.product.unit).toLowerCase()}
                     </p>
 
-                    {!isProductAvailable(item.product) ? (
-                      <p className="text-[11px] text-rose-700 font-semibold mt-1 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Out of stock — remove to continue</p>
-                    ) : item.quantity > item.product.stockCount ? (
-                      <p className="text-[11px] text-amber-800 font-semibold mt-1 flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> Only {item.product.stockCount} left — reduce quantity</p>
-                    ) : null}
+                    {problemOf(item) && (
+                      <p className="text-[11px] text-rose-700 font-semibold mt-1 flex items-start gap-1"><AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" /> {problemOf(item)}</p>
+                    )}
 
                     {item.specialInstructions && (
                       <p className="text-[11px] text-amber-800 italic mt-1 line-clamp-1">
@@ -116,22 +120,22 @@ export const CartView: React.FC = () => {
                       {/* Stepper */}
                       <div className="flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200">
                         <button
-                          onClick={() => updateCartQuantity(item.product.id, item.quantity - 1)}
+                          onClick={() => updateCartQuantity(item.product.id, countOf(item) - 1, portionOf(item))}
                           aria-label={`Decrease ${item.product.name}`}
                           className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-600 hover:text-slate-950"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
                         <QuantityInput
-                          value={item.quantity}
-                          max={item.product.stockCount}
-                          onCommit={q => updateCartQuantity(item.product.id, q)}
-                          onOverStock={(n, max) => showToast(`Only ${max} × ${item.product.name} available. Quantity set to ${max}.`, 'alert')}
+                          value={countOf(item)}
+                          max={mostOf(item)}
+                          onCommit={q => updateCartQuantity(item.product.id, q, portionOf(item))}
+                          onOverStock={(n, max) => showToast(`Only ${unitsLabel(item.product.stockCount, item.product.unit)} of ${item.product.name} available. Quantity set to ${max}.`, 'alert')}
                           label={`Quantity of ${item.product.name}`}
                         />
                         <button
-                          onClick={() => updateCartQuantity(item.product.id, item.quantity + 1)}
-                          disabled={item.quantity >= item.product.stockCount}
+                          onClick={() => updateCartQuantity(item.product.id, countOf(item) + 1, portionOf(item))}
+                          disabled={countOf(item) >= mostOf(item)}
                           aria-label={`Increase ${item.product.name}`}
                           className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-600 hover:text-slate-950 disabled:opacity-30"
                         >
@@ -140,7 +144,7 @@ export const CartView: React.FC = () => {
                       </div>
 
                       <span className="text-xs sm:text-sm font-bold text-slate-900 tabular-nums">
-                        {storeProfile.currencySymbol}{(item.product.price * item.quantity).toLocaleString()}
+                        {storeProfile.currencySymbol}{lineValue(item).toLocaleString()}
                       </span>
                     </div>
                   </div>

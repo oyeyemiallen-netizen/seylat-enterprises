@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { itemLabel, lineKey, lineValue } from '../../utils/purchaseOptions';
 import { useApp } from '../../context/AppContext';
 import { DeliveryAddress, PaymentMethod } from '../../types';
 import { X, CreditCard, Banknote, Landmark, User, AlertTriangle, MapPin, Pencil, Plus, Star, Phone, Mail, Check } from 'lucide-react';
@@ -327,6 +328,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ tipAmount, onClose
 
           {/* Total Breakdown Summary */}
           <div className="p-3.5 bg-emerald-50/50 rounded-2xl border border-emerald-100 text-xs space-y-1.5">
+            <ul className="space-y-1 pb-2 border-b border-emerald-200" aria-label="Items in this order">
+              {cart.map(i => (
+                <li key={lineKey(i)} className="flex justify-between gap-3 text-slate-800">
+                  <span>{itemLabel(i)}</span>
+                  <span className="tabular-nums shrink-0">{storeProfile.currencySymbol}{lineValue(i).toLocaleString()}</span>
+                </li>
+              ))}
+            </ul>
             <div className="flex justify-between text-slate-600">
               <span>Goods Subtotal</span>
               <span className="tabular-nums font-medium">{storeProfile.currencySymbol}{cartSubtotal.toLocaleString()}</span>

@@ -17,6 +17,10 @@ export interface Category {
   updatedAt?: string;
 }
 
+/** What a customer can choose on a product: a full unit (1), a half (0.5) or a quarter (0.25). */
+export type Portion = 'full' | 'half' | 'quarter';
+export type PurchaseOptions = Record<Portion, boolean>;
+
 export interface Product {
   id: string;
   name: string;
@@ -32,7 +36,12 @@ export interface Product {
   unitCheckedAt?: string;
   imageUrl: string;
   inStock: boolean;
+  /** Available stock in full units; selling a half takes 0.5, a quarter 0.25. */
   stockCount: number;
+  /** Which quantities customers can buy. Missing means full only. Half and quarter prices come from `price`. */
+  purchaseOptions?: PurchaseOptions;
+  /** Least a customer may buy in one order, in full units (0.5 = half). Missing or 0 means no minimum. */
+  minPerOrder?: number;
   prepTimeMinutes: number;
   badge?: string; // e.g. "Artisan Choice", "Farm Fresh", "Best Seller"
   featured?: boolean;
@@ -63,7 +72,10 @@ export interface Product {
 export interface CartItem {
   /** Snapshot of the product. In an order this keeps the price agreed at checkout. */
   product: Product;
+  /** Always in full units: one half bag is 0.5. */
   quantity: number;
+  /** Set when the line was bought as halves or quarters. Missing means full. */
+  portion?: Portion;
   specialInstructions?: string;
   /** Catalogue SP when staff set a special negotiated price on this line (product.price then holds the agreed price). */
   listPrice?: number;
@@ -284,7 +296,7 @@ export interface Order {
 
 /** The parts of an order an edit can change, as stored in an order edit record. */
 export interface OrderSnapshot {
-  items: { productId: string; name: string; quantity: number; price: number; listPrice?: number; unit?: string }[];
+  items: { productId: string; name: string; quantity: number; price: number; listPrice?: number; unit?: string; portion?: Portion }[];
   subtotal: number;
   deliveryFee: number;
   extraCharges: number;

@@ -4,6 +4,7 @@ import { useApp } from '../../../context/AppContext';
 import { Conversation } from '../../../types';
 import { newSupportId, sendAsStaff, setConversationStatus, watchConversation, watchRecentConversations } from '../../../services/support';
 import { conversationTitle, INBOX_TABS, inInboxTab, InboxTab, shortWhen, topicLabel } from '../../../utils/support';
+import { formatUnits } from '../../../utils/purchaseOptions';
 import { formatMoney } from '../../../utils/format';
 import { wholesaleUnitOf } from '../../../utils/wholesaleUnits';
 import { AttachmentCard, Composer, MessageThread } from '../../support/MessageThread';
@@ -126,7 +127,7 @@ const ConversationPanel: React.FC<{ id: string; onBack: () => void }> = ({ id, o
   const product = c.product && allProducts.find(p => p.id === c.product!.id);
   const productNote = !c.product ? undefined
     : !product ? 'No longer in the shop'
-    : `${product.needsPrice ? 'No price yet' : `${formatMoney(product.price, storeProfile.currencySymbol)} per ${wholesaleUnitOf(product).toLowerCase()}`} · ${product.active === false ? 'not on sale' : product.inStock && product.stockCount > 0 ? `${product.stockCount} in stock` : 'out of stock'}`;
+    : `${product.needsPrice ? 'No price yet' : `${formatMoney(product.price, storeProfile.currencySymbol)} per ${wholesaleUnitOf(product).toLowerCase()}`} · ${product.active === false ? 'not on sale' : product.inStock && product.stockCount > 0 ? `${formatUnits(product.stockCount)} in stock` : 'out of stock'}`;
 
   const reply = async (text: string) => {
     if (!staffUser) return false;

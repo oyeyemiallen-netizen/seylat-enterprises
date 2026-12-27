@@ -42,16 +42,24 @@ export function orderRef(order: Order): string {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+/** Same rules as the app's src/utils/purchaseOptions.ts. */
+const PORTION_SIZE = { full: 1, half: 0.5, quarter: 0.25 } as const;
+const countOf = (i: Order['items'][number]) => i.quantity / PORTION_SIZE[i.portion ?? 'full'];
+const portionPrice = (i: Order['items'][number]) => (i.portion && i.portion !== 'full' ? Math.round(i.product.price * PORTION_SIZE[i.portion]) : i.product.price);
+const lineValue = (i: Order['items'][number]) => portionPrice(i) * countOf(i);
+const portionText = (i: Order['items'][number]) =>
+  !i.portion || i.portion === 'full' ? '' : ` – ${i.portion === 'half' ? 'Half' : 'Quarter'} ${(i.product.unit || 'unit').toLowerCase()}`;
+
 /** Refuses to describe an order whose figures do not add up. */
 export function checkOrderFigures(order: Order): void {
   need(order.items?.length ? order.items : null, 'ordered products');
   for (const item of order.items) {
     need(item.product?.name, 'product name');
     need(item.product?.price, `price of ${item.product?.name ?? 'a product'}`);
-    if (!Number.isInteger(item.quantity) || item.quantity <= 0) throw new TemplateDataError(`Invalid quantity for ${item.product.name}`);
+    if (!Number.isInteger(countOf(item)) || item.quantity <= 0) throw new TemplateDataError(`Invalid quantity for ${item.product.name}`);
   }
   for (const field of ['subtotal', 'deliveryFee', 'tip', 'discount', 'total'] as const) need(order[field], field);
-  const itemsSum = round2(order.items.reduce((sum, i) => sum + i.product.price * i.quantity, 0));
+  const itemsSum = round2(order.items.reduce((sum, i) => sum + lineValue(i), 0));
   if (round2(order.subtotal) !== itemsSum) {
     throw new TemplateDataError(`Subtotal ${order.subtotal} does not match the items (${itemsSum})`);
   }
@@ -71,10 +79,10 @@ export function orderItemsTable(order: Order, ctx: EmailContext): string {
 
   return itemsTable(
     order.items.map(i => ({
-      name: i.product.unit && !i.product.name.toLowerCase().includes(i.product.unit.toLowerCase()) ? `${i.product.name} (${i.product.unit})` : i.product.name,
-      quantity: i.quantity,
-      unitPrice: money(i.product.price, ctx),
-      lineTotal: money(round2(i.product.price * i.quantity), ctx),
+      name: portionText(i) ? `${i.product.name}${portionText(i)}` : i.product.unit && !i.product.name.toLowerCase().includes(i.product.unit.toLowerCase()) ? `${i.product.name} (${i.product.unit})` : i.product.name,
+      quantity: countOf(i),
+      unitPrice: money(portionPrice(i), ctx),
+      lineTotal: money(round2(lineValue(i)), ctx),
     })),
     totals
   );
