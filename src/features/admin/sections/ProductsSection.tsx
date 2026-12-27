@@ -57,6 +57,20 @@ export const ProductsSection: React.FC = () => {
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [allProducts, search, category, show, known]);
   const shown = list.slice(0, limit);
+  // Full, half and quarter for many products at once.
+  const [bulkOptions, setBulkOptions] = useState('');
+  const applyBulkOptions = async () => {
+    if (!bulkOptions || !actor) return;
+    const on = bulkOptions.split('+');
+    const purchaseOptions = { full: on.includes('full'), half: on.includes('half'), quarter: on.includes('quarter') };
+    const ids = [...selected];
+    const ok = await runAction(async () => {
+      for (let i = 0; i < ids.length; i += 10) await Promise.all(ids.slice(i, i + 10).map(id => saveProductChanges(id, { purchaseOptions }, actor)));
+      return true;
+    }, `${ids.length} ${ids.length === 1 ? 'product' : 'products'} now sold as: ${on.join(', ')}`);
+    if (ok) { setSelected(new Set()); setBulkOptions(''); }
+  };
+
   const allShownSelected = list.length > 0 && list.every(p => selected.has(p.id));
 
   const toggleSelected = (id: string) => setSelected(prev => {
@@ -262,6 +276,14 @@ export const ProductsSection: React.FC = () => {
                       <Btn small tone="primary" type="submit">Apply to {selected.size}</Btn>
                     </form>
                   )}
+                  <select value={bulkOptions} onChange={e => setBulkOptions(e.target.value)} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white" aria-label="Purchase options for selected products">
+                    <option value="">Full / half / quarter…</option>
+                    <option value="full+half+quarter">Sell full, half and quarter</option>
+                    <option value="full+half">Sell full and half</option>
+                    <option value="full+quarter">Sell full and quarter</option>
+                    <option value="full">Sell full only</option>
+                  </select>
+                  {bulkOptions && <Btn small tone="primary" onClick={applyBulkOptions}>Apply to {selected.size}</Btn>}
                   <Btn small onClick={() => setSelectedActive(false)}><EyeOff className="w-3.5 h-3.5" /> Hide</Btn>
                   <Btn small onClick={() => setSelectedActive(true)}><Eye className="w-3.5 h-3.5" /> Show</Btn>
                   <Btn small tone="ghost" onClick={() => { setSelected(new Set()); setBulkPrice(null); }}>Clear</Btn>

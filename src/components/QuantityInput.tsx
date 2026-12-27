@@ -2,25 +2,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import { parseQuantity } from '../utils/purchaseOptions';
 
 interface QuantityInputProps {
+  /** The exact amount in full units: 0.5, 1, 1.5… */
   value: number;
-  /** Most the customer may have (available stock). */
-  max: number;
-  /** Called with a whole number from 1 to max once the customer finishes typing. */
-  onCommit: (quantity: number) => void;
-  /** Called when the typed number is more than the stock; the quantity is then set to max. */
-  onOverStock?: (requested: number, max: number) => void;
-  /** Called with full units when a part is typed: "0.5" or "1/2" gives 0.5, "1.5" gives 1.5. */
-  onFraction: (units: number) => void;
+  /** Called with the exact amount typed. The parent accepts it, or says why not and keeps the old amount. */
+  onCommit: (units: number) => void;
   label: string;
   className?: string;
+  /** Lets the staff order editor find its quantity boxes. */
+  'data-qty'?: boolean;
 }
 
 /**
- * The middle number of a [-] [n] [+] stepper, editable by tapping and typing. A whole
- * number is a count; a part (0.5, 1/2, 1½) is passed on as full units, so half or quarter can be chosen. Zero or an empty box goes back to the previous quantity (use [-] or remove to take
- * an item out), and anything above the stock is capped with a notice.
+ * The middle number of a [-] [n] [+] stepper, editable by tapping and typing. Takes decimals and fractions
+ * (0.25, 0.5, 1.5, 1/2, ½) and never rounds them. Zero or an empty box goes back to the previous amount
+ * (use [-] or remove to take an item out).
  */
-export const QuantityInput: React.FC<QuantityInputProps> = ({ value, max, onCommit, onOverStock, onFraction, label, className = '' }) => {
+export const QuantityInput: React.FC<QuantityInputProps> = ({ value, onCommit, label, className = '', 'data-qty': dataQty }) => {
   const [draft, setDraft] = useState(String(value));
   const editing = useRef(false);
   const ref = useRef<HTMLInputElement>(null);
@@ -31,24 +28,12 @@ export const QuantityInput: React.FC<QuantityInputProps> = ({ value, max, onComm
   }, [value]);
 
   const commit = () => {
+    if (!editing.current) return;
     editing.current = false;
     const n = parseQuantity(draft);
-    if (n > 0 && !Number.isInteger(n)) {
-      setDraft(String(value));
-      onFraction(n);
-      return;
-    }
-    if (!Number.isFinite(n) || n < 1) {
-      setDraft(String(value));
-      return;
-    }
-    let next = n;
-    if (max >= 1 && n > max) {
-      next = max;
-      onOverStock?.(n, max);
-    }
-    setDraft(String(next));
-    if (next !== value) onCommit(next);
+    // Shows the saved amount; an accepted change comes back through `value`.
+    setDraft(String(value));
+    if (n > 0 && n !== value) onCommit(n);
   };
 
   const width = Math.max(2, draft.length) + 1.5;
@@ -61,6 +46,7 @@ export const QuantityInput: React.FC<QuantityInputProps> = ({ value, max, onComm
       enterKeyHint="done"
       autoComplete="off"
       aria-label={label}
+      data-qty={dataQty || undefined}
       value={draft}
       maxLength={7}
       onClick={e => e.stopPropagation()}
@@ -70,11 +56,17 @@ export const QuantityInput: React.FC<QuantityInputProps> = ({ value, max, onComm
         // Select the number so typing replaces it (deferred for iOS Safari).
         setTimeout(() => el.select(), 0);
       }}
-      onChange={e => setDraft(e.target.value.replace(/[^\d.,/¼½¾ ]/g, ''))}
+      onChange={e => {
+        editing.current = true;
+        setDraft(e.target.value.replace(/[^\d.,/¼½¾ ]/g, ''));
+      }}
       onBlur={commit}
       onKeyDown={e => {
         e.stopPropagation();
-        if (e.key === 'Enter') ref.current?.blur();
+        if (e.key === 'Enter') {
+          commit();
+          ref.current?.blur();
+        }
         if (e.key === 'Escape') {
           editing.current = false;
           setDraft(String(value));

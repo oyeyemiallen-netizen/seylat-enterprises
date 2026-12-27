@@ -135,7 +135,7 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
                     <p className="text-xs font-semibold text-slate-800 truncate">{o.customerName}</p>
                     <p className="text-[11px] text-slate-500 truncate">{o.customerPhone}</p>
                   </div>
-                  <p className="text-xs text-slate-600">{itemCount(o.items)} items · <span className="font-bold text-slate-900 tabular-nums">{formatMoney(o.total, sym)}</span></p>
+                  <p className="text-xs text-slate-600">{itemCount(o.items)} {itemCount(o.items) === 1 ? 'item' : 'items'} · <span className="font-bold text-slate-900 tabular-nums">{formatMoney(o.total, sym)}</span></p>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <StatusBadge status={o.status} />
                     <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${PAYMENT_STATUS_STYLES[o.paymentStatus]}`}>{PAYMENT_STATUS_LABELS[o.paymentStatus]}</span>
@@ -351,7 +351,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
               const off = order.items.findIndex(x => x.product.id === i.product.id) === k ? productDiscount(order, i.product.id) : 0;
               return (
                 <div key={k} className="py-2 flex justify-between gap-3">
-                  <span>{itemLabel(i)} <span className="text-slate-500">@ {formatMoney(i.product.price, sym)}{portionOf(i) !== 'full' ? ' per full unit' : ''}</span>{i.listPrice !== undefined && i.listPrice !== i.product.price ? <span className="text-amber-800"> (special price; SP {formatMoney(i.listPrice, sym)})</span> : null}{i.overrideNote ? <span className="block text-[10px] text-amber-800">{i.overrideNote}</span> : null}{i.specialInstructions ? <em className="text-slate-500"> — {i.specialInstructions}</em> : null}</span>
+                  <span>{itemLabel(i)} <span className="text-slate-500">@ {formatMoney(i.product.price, sym)}{portionOf(i) !== 'full' ? ` per ${(i.product.unit || 'unit').toLowerCase()}` : ''}</span>{i.listPrice !== undefined && i.listPrice !== i.product.price ? <span className="text-amber-800"> (special price; SP {formatMoney(i.listPrice, sym)})</span> : null}{i.overrideNote ? <span className="block text-[10px] text-amber-800">{i.overrideNote}</span> : null}{i.specialInstructions ? <em className="text-slate-500"> — {i.specialInstructions}</em> : null}</span>
                   {off > 0 ? (
                     <span className="tabular-nums shrink-0 text-right">
                       <span className="line-through text-slate-400 mr-1.5">{formatMoney(value, sym)}</span>
@@ -441,7 +441,7 @@ const OrderChangeHistory: React.FC<{ edits: OrderEditRecord[]; sym: string }> = 
   </div>
 );
 
-const snapLabel = (i: OrderSnapshot['items'][number]) => `${i.name} – ${quantityLabel({ product: { unit: i.unit }, quantity: i.quantity, portion: i.portion })}`;
+const snapLabel = (i: OrderSnapshot['items'][number]) => `${i.name} – ${quantityLabel({ product: { unit: i.unit }, quantity: i.quantity })}`;
 
 const SnapshotDiff: React.FC<{ before: OrderSnapshot; after: OrderSnapshot; sym: string }> = ({ before, after, sym }) => {
   const lines: string[] = [];

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Order } from '../../types';
-import { countOf, itemLabel, lineValue, portionOf } from '../../utils/purchaseOptions';
+import { itemLabel, lineValue } from '../../utils/purchaseOptions';
 import { formatDateTime, isOrderOpen, ORDER_STATUS_LABELS, ORDER_STATUS_STYLES, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '../../utils/format';
 import { OrderDocumentModal } from '../orders/OrderDocumentModal';
 import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../orders/orderDocument';
@@ -47,7 +47,7 @@ export const OrderHistoryView: React.FC<OrderHistoryViewProps> = ({ onCloseDrawe
     let added = 0;
     order.items.forEach(item => {
       const live = products.find(p => p.id === item.product.id);
-      if (live && addToCart(live, countOf(item), undefined, portionOf(item))) added++;
+      if (live && addToCart(live, item.quantity)) added++;
     });
     if (added < order.items.length) showToast('Some items from that order could not be added', 'info');
     else showToast(`Items from ${order.orderNumber} added to your cart at today's prices`);

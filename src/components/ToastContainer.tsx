@@ -22,7 +22,7 @@ export const ToastContainer: React.FC = () => {
             ) : (
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
             )}
-            <span className="truncate font-medium">{toast.message}</span>
+            <span className="font-medium break-words min-w-0">{toast.message}</span>
           </div>
           <button
             onClick={() => dismissToast(toast.id)}

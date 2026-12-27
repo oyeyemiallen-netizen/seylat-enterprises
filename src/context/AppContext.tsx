@@ -25,7 +25,7 @@ import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import * as authService from '../services/auth';
 import * as ops from '../services/operations';
 import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrder, nowIso, toTime, UNDELIVERED_STATUSES } from '../utils/format';
-import { cannotDivideText, countOf, enabledPortions, portionForUnits, itemCount, lineValue, maxCount, minUnits, portionLabel, portionOf, PORTION_SIZE, quantityLabel, unitsLabel, unitsOf } from '../utils/purchaseOptions';
+import { cannotDivideText, itemCount, lineValue, minUnits, mostUnits, portionForUnits, quantityLabel, unitsLabel, unitsOf, withUnits } from '../utils/purchaseOptions';
 import { StatsLock, useStatsLock } from './useStatsLock';
 import { Support, useSupport } from './useSupport';
 
@@ -126,12 +126,11 @@ interface AppContextType {
   cartCount: number;
   cartSubtotal: number;
   /** Adds a number of full units, halves or quarters. Returns false when nothing could be added. */
-  addToCart: (product: Product, count?: number, instructions?: string, portion?: Portion) => boolean;
-  /** Sets how many of that option are in the cart; 0 removes the line. */
-  updateCartQuantity: (productId: string, count: number, portion?: Portion) => void;
-  /** Changes a line to an amount typed in full units (0.5, 1.5…), switching it to half or quarter as needed. */
-  setCartUnits: (productId: string, from: Portion, units: number) => void;
-  removeFromCart: (productId: string, portion?: Portion) => void;
+  /** Quantities are exact amounts in full units: 0.5 is half a carton. */
+  addToCart: (product: Product, units?: number, instructions?: string) => boolean;
+  /** Sets the exact quantity of a product; 0 takes it out. Returns why when it cannot be changed. */
+  setCartUnits: (productId: string, units: number) => string | null;
+  removeFromCart: (productId: string) => void;
   clearCart: () => void;
   isCartOpen: boolean;
   setIsCartOpen: (open: boolean) => void;
@@ -402,7 +401,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [cartLines, setCartLines] = useState<CartItem[]>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEYS.CART);
-      return saved ? (JSON.parse(saved) as CartItem[]) : [];
+      // One line per product: carts saved with separate full, half and quarter lines are joined.
+      const lines = new Map<string, CartItem>();
+      for (const line of saved ? (JSON.parse(saved) as CartItem[]) : []) {
+        const same = lines.get(line.product.id);
+        lines.set(line.product.id, same ? { ...same, quantity: same.quantity + line.quantity } : line);
+      }
+      return [...lines.values()];
     } catch {
       return [];
     }
@@ -418,99 +423,65 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // A price or stock change in the catalogue shows up in the cart straight away.
   const cart = useMemo(
-    () => cartLines.map(line => ({ ...line, product: productById.get(line.product.id) ?? line.product })),
+    () => cartLines.map(line => {
+      const product = productById.get(line.product.id) ?? line.product;
+      return { ...withUnits(line, product, line.quantity), product };
+    }),
     [cartLines, productById]
   );
 
-  const isLine = (item: CartItem, productId: string, portion: Portion) => item.product.id === productId && portionOf(item) === portion;
-
-  const addToCart = (product: Product, count = 1, instructions?: string, portion: Portion = 'full'): boolean => {
+  const addToCart = (product: Product, units = 1, instructions?: string): boolean => {
     const live = productById.get(product.id) ?? product;
     if (!isProductAvailable(live)) {
       showToast('Sorry, this item is out of stock', 'alert');
       return false;
     }
-    if (!enabledPortions(live).includes(portion)) {
-      showToast(`${live.name} is not sold as a ${portionLabel(portion, live.unit).toLowerCase()}`, 'alert');
+    if (!portionForUnits(live, units)) {
+      showToast(cannotDivideText(live), 'alert');
       return false;
     }
-    // Full, half and quarter lines of a product all come out of the same stock.
-    const allowed = Math.min(count, maxCount(live.stockCount, unitsOf(cartLines, live.id), portion));
+    const inCart = unitsOf(cartLines, live.id);
+    const allowed = Math.min(units, mostUnits(live, inCart));
     if (allowed <= 0) {
       showToast(`Only ${unitsLabel(live.stockCount, live.unit)} of ${live.name} available`, 'alert');
       return false;
     }
-    const units = allowed * PORTION_SIZE[portion];
     setCartLines(prev =>
-      prev.some(item => isLine(item, live.id, portion))
+      prev.some(item => item.product.id === live.id)
         ? prev.map(item =>
-            isLine(item, live.id, portion)
-              ? { ...item, product: live, quantity: item.quantity + units, specialInstructions: instructions || item.specialInstructions }
+            item.product.id === live.id
+              ? { ...withUnits(item, live, item.quantity + allowed), product: live, specialInstructions: instructions || item.specialInstructions }
               : item
           )
-        : [...prev, { product: live, quantity: units, ...(portion !== 'full' ? { portion } : {}), ...(instructions ? { specialInstructions: instructions } : {}) }]
+        : [...prev, withUnits<CartItem>({ product: live, quantity: allowed, ...(instructions ? { specialInstructions: instructions } : {}) }, live, allowed)]
     );
-    const added = `Added ${live.name} – ${quantityLabel({ product: live, quantity: units, portion })}`;
-    showToast(allowed < count ? `${added}. That is all we have in stock` : `${added} to your cart`, allowed < count ? 'info' : 'success');
+    const added = `Added ${live.name} – ${quantityLabel({ product: live, quantity: allowed })}`;
+    showToast(allowed < units ? `${added}. That is all we have in stock` : `${added} to your cart`, allowed < units ? 'info' : 'success');
     return true;
   };
 
-  const removeFromCart = (productId: string, portion: Portion = 'full') => setCartLines(prev => prev.filter(item => !isLine(item, productId, portion)));
+  const removeFromCart = (productId: string) => setCartLines(prev => prev.filter(item => item.product.id !== productId));
 
-  const updateCartQuantity = (productId: string, count: number, portion: Portion = 'full') => {
-    if (count <= 0) {
-      removeFromCart(productId, portion);
-      return;
+  const setCartUnits = (productId: string, units: number): string | null => {
+    if (units <= 0) {
+      removeFromCart(productId);
+      return null;
     }
-    const live = productById.get(productId);
-    const line = cartLines.find(item => isLine(item, productId, portion));
-    if (live && line) {
-      const others = unitsOf(cartLines, productId) - line.quantity;
-      const most = maxCount(live.stockCount, others, portion);
-      if (count > most) {
-        showToast(`Only ${unitsLabel(live.stockCount, live.unit)} of ${live.name} available`, 'alert');
-        count = most;
-        if (count <= 0) return;
-      }
-      const min = minUnits(live);
-      if (others + count * PORTION_SIZE[portion] < min && count < countOf(line)) {
-        // Stepping below the minimum takes the item out, the same as stepping below one.
-        removeFromCart(productId, portion);
-        showToast(`${live.name} removed. The minimum order is ${unitsLabel(min, live.unit)}`, 'info');
-        return;
-      }
+    const live = productById.get(productId) ?? cartLines.find(item => item.product.id === productId)?.product;
+    if (!live) return null;
+    const why = !portionForUnits(live, units)
+      ? cannotDivideText(live)
+      : units > live.stockCount
+        ? `Only ${unitsLabel(live.stockCount, live.unit)} of ${live.name} available.`
+        : units < minUnits(live)
+          ? `The minimum order for ${live.name} is ${unitsLabel(minUnits(live), live.unit)}.`
+          : null;
+    if (why) {
+      showToast(why, 'alert');
+      return why;
     }
-    setCartLines(prev => prev.map(item => (isLine(item, productId, portion) ? { ...item, quantity: count * PORTION_SIZE[portion] } : item)));
-  };
-
-  const setCartUnits = (productId: string, from: Portion, units: number) => {
-    const live = productById.get(productId);
-    const line = cartLines.find(item => isLine(item, productId, from));
-    if (!live || !line) return;
-    const to = portionForUnits(live, units);
-    if (!to) {
-      showToast(cannotDivideText(live), 'alert');
-      return;
-    }
-    const total = unitsOf(cartLines, productId) - line.quantity + units;
-    if (total > live.stockCount) {
-      showToast(`Only ${unitsLabel(live.stockCount, live.unit)} of ${live.name} available`, 'alert');
-      return;
-    }
-    if (total < minUnits(live)) {
-      showToast(`The minimum order for ${live.name} is ${unitsLabel(minUnits(live), live.unit)}`, 'alert');
-      return;
-    }
-    setCartLines(prev => {
-      // Joins the line for that option if the cart already has one.
-      const twin = to !== from && prev.some(item => isLine(item, productId, to));
-      if (twin) return prev.filter(item => !isLine(item, productId, from)).map(item => (isLine(item, productId, to) ? { ...item, quantity: item.quantity + units } : item));
-      return prev.map(item => {
-        if (!isLine(item, productId, from)) return item;
-        const { portion: _old, ...rest } = item;
-        return { ...rest, quantity: units, ...(to !== 'full' ? { portion: to } : {}) };
-      });
-    });
+    setCartLines(prev => prev.map(item => (item.product.id === productId ? withUnits(item, live, units) : item)));
+    return null;
   };
 
   const clearCart = () => setCartLines([]);
@@ -883,7 +854,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cartCount,
         cartSubtotal,
         addToCart,
-        updateCartQuantity,
         setCartUnits,
         removeFromCart,
         clearCart,

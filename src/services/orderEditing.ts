@@ -130,7 +130,7 @@ export function draftProblems(draft: OrderDraft, totals: DraftTotals): string[] 
   if (draft.items.length === 0) p.push('Add at least one product.');
   if (draft.items.length > MAX_ORDER_LINES) p.push(`An order can have at most ${MAX_ORDER_LINES} lines.`);
   draft.items.forEach(i => {
-    if (!Number.isInteger(countOf(i)) || countOf(i) < 1) p.push(`Enter a whole quantity of 1 or more for ${i.product.name}.`);
+    if (!(i.quantity > 0) || !Number.isInteger(countOf(i))) p.push(`Enter a quantity ${i.product.name} is sold in.`);
     if (!Number.isInteger(i.product.price) || i.product.price < 0) p.push(`Enter a whole naira price for ${i.product.name}.`);
   });
   draft.charges.forEach(c => {

@@ -45,10 +45,12 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 /** Same rules as the app's src/utils/purchaseOptions.ts. */
 const PORTION_SIZE = { full: 1, half: 0.5, quarter: 0.25 } as const;
 const countOf = (i: Order['items'][number]) => i.quantity / PORTION_SIZE[i.portion ?? 'full'];
-const portionPrice = (i: Order['items'][number]) => (i.portion && i.portion !== 'full' ? Math.round(i.product.price * PORTION_SIZE[i.portion]) : i.product.price);
-const lineValue = (i: Order['items'][number]) => portionPrice(i) * countOf(i);
-const portionText = (i: Order['items'][number]) =>
-  !i.portion || i.portion === 'full' ? '' : ` – ${i.portion === 'half' ? 'Half' : 'Quarter'} ${(i.product.unit || 'unit').toLowerCase()}`;
+const lineValue = (i: Order['items'][number]) => (Number.isInteger(i.quantity) ? i.product.price * i.quantity : Math.round(i.product.price * i.quantity));
+const portionText = (i: Order['items'][number]) => {
+  const unit = (i.product.unit || 'unit').toLowerCase();
+  if (Number.isInteger(i.quantity)) return '';
+  return ` – ${i.quantity === 0.5 ? `Half ${unit}` : i.quantity === 0.25 ? `Quarter ${unit}` : `${i.quantity} ${unit}${i.quantity > 1 ? 's' : ''}`}`;
+};
 
 /** Refuses to describe an order whose figures do not add up. */
 export function checkOrderFigures(order: Order): void {
@@ -80,8 +82,8 @@ export function orderItemsTable(order: Order, ctx: EmailContext): string {
   return itemsTable(
     order.items.map(i => ({
       name: portionText(i) ? `${i.product.name}${portionText(i)}` : i.product.unit && !i.product.name.toLowerCase().includes(i.product.unit.toLowerCase()) ? `${i.product.name} (${i.product.unit})` : i.product.name,
-      quantity: countOf(i),
-      unitPrice: money(portionPrice(i), ctx),
+      quantity: i.quantity,
+      unitPrice: money(i.product.price, ctx),
       lineTotal: money(round2(lineValue(i)), ctx),
     })),
     totals

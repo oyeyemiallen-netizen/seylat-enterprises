@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Plus, Minus, Trash2, ArrowRight, Bike, AlertTriangle } from 'lucide-react';
 import { isProductAvailable } from '../../utils/format';
-import { countOf, itemLabel, lineKey, lineValue, maxCount, portionLabel, portionOf, portionPrice, unitsLabel, unitsOf, unitWord } from '../../utils/purchaseOptions';
+import { itemLabel, lineValue, mostUnits, nextDown, nextUp, unitWord } from '../../utils/purchaseOptions';
 import { findCartProblems } from '../../services/operations';
 import { accountDiscountLine, orderLineLabel } from '../../utils/discounts';
 import { CheckoutModal } from './CheckoutModal';
@@ -16,12 +16,10 @@ export const CartView: React.FC = () => {
     cart,
     cartCount,
     cartSubtotal,
-    updateCartQuantity,
     setCartUnits,
     removeFromCart,
     setActiveTab,
     storeProfile,
-    showToast,
     myDiscount,
     allProducts,
   } = useApp();
@@ -31,7 +29,12 @@ export const CartView: React.FC = () => {
 
   // Stock, minimum and maximum are checked per product across its full, half and quarter lines.
   const problemOf = (item: CartItem) => (isProductAvailable(item.product) ? findCartProblems(cart.filter(l => l.product.id === item.product.id), allProducts)[0] : 'Out of stock. Remove to continue');
-  const mostOf = (item: CartItem) => maxCount(item.product.stockCount, unitsOf(cart, item.product.id) - item.quantity, portionOf(item));
+  // Why a typed amount was refused, kept under the item until its quantity changes.
+  const [refused, setRefused] = useState<{ id: string; why: string } | null>(null);
+  const change = (item: CartItem, units: number) => {
+    const why = setCartUnits(item.product.id, units);
+    setRefused(why ? { id: item.product.id, why } : null);
+  };
   const tipAmount = Math.round(cartSubtotal * tipRate);
   const hasStockProblem = cart.some(item => problemOf(item) !== undefined);
 
@@ -80,7 +83,7 @@ export const CartView: React.FC = () => {
             ) : (
               cart.map(item => (
                 <div 
-                  key={lineKey(item)}
+                  key={item.product.id}
                   className="p-3 bg-white rounded-xl border border-slate-200/90 flex gap-3 items-start"
                 >
                   <ProductImage
@@ -95,7 +98,7 @@ export const CartView: React.FC = () => {
                         {itemLabel(item)}
                       </h4>
                       <button
-                        onClick={() => removeFromCart(item.product.id, portionOf(item))}
+                        onClick={() => removeFromCart(item.product.id)}
                         className="text-slate-400 hover:text-rose-600 p-1"
                         aria-label="Remove item"
                       >
@@ -104,11 +107,15 @@ export const CartView: React.FC = () => {
                     </div>
 
                     <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-                      {storeProfile.currencySymbol}{portionPrice(item.product.price, portionOf(item)).toLocaleString()} per {portionOf(item) === 'full' ? unitWord(item.product.unit) : portionLabel(portionOf(item), item.product.unit).toLowerCase()}
+                      {storeProfile.currencySymbol}{item.product.price.toLocaleString()} per {unitWord(item.product.unit)}
                     </p>
 
                     {problemOf(item) && (
                       <p className="text-[11px] text-rose-700 font-semibold mt-1 flex items-start gap-1"><AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" /> {problemOf(item)}</p>
+                    )}
+
+                    {refused?.id === item.product.id && (
+                      <p role="alert" className="text-[11px] text-rose-700 font-semibold mt-1 flex items-start gap-1"><AlertTriangle className="w-3 h-3 shrink-0 mt-0.5" /> {refused.why}</p>
                     )}
 
                     {item.specialInstructions && (
@@ -117,27 +124,24 @@ export const CartView: React.FC = () => {
                       </p>
                     )}
 
-                    <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mt-2 pt-2 border-t border-slate-100">
                       {/* Stepper */}
                       <div className="flex items-center bg-slate-100 rounded-lg p-0.5 border border-slate-200">
                         <button
-                          onClick={() => updateCartQuantity(item.product.id, countOf(item) - 1, portionOf(item))}
+                          onClick={() => change(item, nextDown(item.product, item.quantity))}
                           aria-label={`Decrease ${item.product.name}`}
                           className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-600 hover:text-slate-950"
                         >
                           <Minus className="w-3 h-3" />
                         </button>
                         <QuantityInput
-                          value={countOf(item)}
-                          max={mostOf(item)}
-                          onFraction={units => setCartUnits(item.product.id, portionOf(item), units)}
-                          onCommit={q => updateCartQuantity(item.product.id, q, portionOf(item))}
-                          onOverStock={(n, max) => showToast(`Only ${unitsLabel(item.product.stockCount, item.product.unit)} of ${item.product.name} available. Quantity set to ${max}.`, 'alert')}
+                          value={item.quantity}
+                          onCommit={units => change(item, units)}
                           label={`Quantity of ${item.product.name}`}
                         />
                         <button
-                          onClick={() => updateCartQuantity(item.product.id, countOf(item) + 1, portionOf(item))}
-                          disabled={countOf(item) >= mostOf(item)}
+                          onClick={() => change(item, nextUp(item.product, item.quantity))}
+                          disabled={nextUp(item.product, item.quantity) > mostUnits(item.product)}
                           aria-label={`Increase ${item.product.name}`}
                           className="min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-600 hover:text-slate-950 disabled:opacity-30"
                         >
