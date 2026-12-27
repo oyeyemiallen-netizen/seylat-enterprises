@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { collection, onSnapshot, orderBy, query, where, limit as limitTo } from 'firebase/firestore';
 import { db } from '../../../services/firebase';
-import { CustomerDiscount, DiscountRecord, InventoryTransaction, LoginActivity, PaymentRecord, PriceChange, UserProfile } from '../../../types';
+import { CustomerAgreement, CustomerDiscount, DiscountRecord, InventoryTransaction, LoginActivity, OrderEditRecord, PaymentRecord, PriceChange, UserProfile } from '../../../types';
 
 interface Live<T> {
   data: T[];
@@ -92,3 +92,13 @@ export const useCustomerDiscounts = (enabled: boolean) =>
 /** The permanent discount history, newest first. */
 export const useDiscountRecords = (enabled: boolean, max = 1000) =>
   useLiveQuery<DiscountRecord>(enabled ? () => query(collection(db, 'discountRecords'), orderBy('at', 'desc'), limitTo(max)) : null, [enabled, max]);
+
+/** Staff changes to one order (created / edited), oldest first. */
+export const useOrderEdits = (enabled: boolean, orderId: string) => {
+  const live = useLiveQuery<OrderEditRecord>(enabled ? () => query(collection(db, 'orderEdits'), where('orderId', '==', orderId)) : null, [enabled, orderId]);
+  return { ...live, data: [...live.data].sort((a, b) => a.at.localeCompare(b.at)) };
+};
+
+/** Customers' special arrangements (negotiated prices and quantity limits). */
+export const useCustomerAgreements = (enabled: boolean) =>
+  useLiveQuery<CustomerAgreement & { id: string }>(enabled ? () => query(collection(db, 'customerAgreements')) : null, [enabled]);

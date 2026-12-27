@@ -11,6 +11,7 @@ import {
 import * as ops from '../../../services/operations';
 import { usePaymentRecords } from './useAdminData';
 import { Btn, Card, EmptyState, Modal, SearchInput, SectionHeader, StatusBadge } from './ui';
+import { StatsLockScreen } from './StatsLock';
 import { OrderDocumentModal } from '../../orders/OrderDocumentModal';
 import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../../orders/orderDocument';
 import { BankDetailsCard } from '../../../components/BankDetailsCard';
@@ -40,12 +41,12 @@ const RECORD_LABELS: Record<PaymentRecord['action'], string> = {
  * the database rules enforce the same.
  */
 export const PaymentsSection: React.FC = () => {
-  const { orders, storeProfile, can } = useApp();
+  const { orders, storeProfile, can, stats } = useApp();
   const sym = storeProfile.currencySymbol;
   const [tab, setTab] = useState<Tab>('verify');
   const [search, setSearch] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const history = usePaymentRecords(can('payments') && tab === 'history');
+  const history = usePaymentRecords(can('payments') && tab === 'history' && stats.unlocked);
 
   const lists = useMemo(() => ({
     verify: orders.filter(o => o.paymentStatus === 'submitted' || o.paymentStatus === 'verifying'),
@@ -77,7 +78,9 @@ export const PaymentsSection: React.FC = () => {
       )}
       {tab !== 'history' && <div className="mb-3"><SearchInput value={search} onChange={setSearch} placeholder="Search order, transaction, customer, phone or reference" /></div>}
 
-      <Card>
+      {tab === 'confirmed' && !stats.unlocked && <p className="mb-3 text-xs text-slate-500">Payments for delivered orders are not listed while Sales Statistics is locked.</p>}
+
+      {tab === 'history' && !stats.unlocked ? <StatsLockScreen title="Payment history" /> : <Card>
         {tab === 'history' ? (
           history.loading ? <p className="py-6 text-center text-xs text-slate-500"><Loader2 className="w-3.5 h-3.5 animate-spin inline" /> Loading…</p>
           : history.error ? <p className="py-6 text-center text-xs text-rose-700">{history.error}</p>
@@ -106,7 +109,7 @@ export const PaymentsSection: React.FC = () => {
             ))}
           </div>
         )}
-      </Card>
+      </Card>}
 
       {open && <PaymentReview order={open} onClose={() => setOpenId(null)} />}
     </div>

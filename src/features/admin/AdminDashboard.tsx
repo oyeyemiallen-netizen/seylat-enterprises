@@ -21,6 +21,7 @@ import {
   Wallet,
   PiggyBank,
   BadgePercent,
+  MessagesSquare,
   LucideIcon,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -39,7 +40,10 @@ import { DiscountsSection } from './sections/DiscountsSection';
 import { HomepageSection } from './sections/HomepageSection';
 import { isPaymentNotification, PaymentNotificationsSection } from './sections/PaymentNotificationsSection';
 import { formatMoney } from '../../utils/format';
+import { playAlertSound } from '../../utils/alertSound';
+import { MessagesSection } from './sections/MessagesSection';
 import { NoAccess } from './sections/ui';
+import { StatsGate, StatsUnlockedBar } from './sections/StatsLock';
 
 export type AdminSection =
   | 'dashboard'
@@ -55,6 +59,7 @@ export type AdminSection =
   | 'products'
   | 'inventory'
   | 'customers'
+  | 'messages'
   | 'homepage'
   | 'reports'
   | 'access'
@@ -91,6 +96,7 @@ const NAV: NavItem[] = [
   { id: 'inventory', label: 'Inventory Management', icon: Boxes, needs: ['inventory', 'products'] },
   { id: 'customers', label: 'Customer Management', icon: Users, needs: ['customers'] },
   { id: 'discounts', label: 'Discounts', icon: BadgePercent, needs: ['discounts'], parent: 'customers' },
+  { id: 'messages', label: 'Customer Messages', icon: MessagesSquare, needs: ['support'] },
   { id: 'homepage', label: 'Homepage Management', icon: LayoutTemplate, needs: ['products'] },
   { id: 'access', label: 'User & Access Management', icon: UserCog, needs: [], ownerOnly: true },
   { id: 'reports', label: 'Sales & Reports', icon: BarChart3, needs: ['reports'] },
@@ -113,7 +119,7 @@ const ORDER_VIEWS: Partial<Record<AdminSection, OrderView>> = {
  * is never the only thing standing in the way.
  */
 export const AdminDashboard: React.FC = () => {
-  const { staffUser, can, isOwner, requestSignOut, storeProfile, orders, showToast } = useApp();
+  const { staffUser, can, isOwner, requestSignOut, storeProfile, orders, showToast, support } = useApp();
   // Links in admin emails open a section or an order directly: /admin?section=inventory, /admin?order=<id>.
   const [linked] = useState(() => {
     const params = new URLSearchParams(window.location.search);
@@ -126,7 +132,9 @@ export const AdminDashboard: React.FC = () => {
     if (linked.order) return 'all-orders';
     if (linked.section) return linked.section;
     const saved = sessionStorage.getItem('seylat_admin_section') as AdminSection | null;
-    return saved && NAV.some(n => n.id === saved) ? saved : 'dashboard';
+    if (saved && NAV.some(n => n.id === saved)) return saved;
+    // Customer care staff start in their inbox.
+    return !isOwner && staffUser?.permissions?.length === 1 && can('support') ? 'messages' : 'dashboard';
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const [openOrderId, setOpenOrderId] = useState<string | null>(linked.order);
@@ -154,23 +162,7 @@ export const AdminDashboard: React.FC = () => {
     const fresh = current.filter(o => !seen.has(`${o.id}:${o.paymentSubmission?.submittedAt ?? ''}`));
     if (!fresh.length) return;
     for (const o of fresh) showToast(`New payment notification: ${o.customerName} says they paid ${formatMoney(o.total, storeProfile.currencySymbol)} for order ${o.orderNumber}.`, 'alert');
-    try {
-      const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (Ctx) {
-        const ctx = new Ctx();
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.frequency.value = 880;
-        gain.gain.setValueAtTime(0.08, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.5);
-        osc.connect(gain).connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.5);
-        osc.onended = () => ctx.close();
-      }
-    } catch {
-      // Sound is a nice-to-have; the browser may block it until the page is clicked.
-    }
+    playAlertSound();
   }, [orders, canConfirm, showToast, storeProfile.currencySymbol]);
 
   // Waiting notifications in the browser tab title, so they show even when the tab is in the background.
@@ -180,8 +172,12 @@ export const AdminDashboard: React.FC = () => {
   }, []);
   useEffect(() => {
     const base = 'SEYLAT Admin';
-    document.title = canConfirm && toVerifyCount > 0 ? `(${toVerifyCount}) Payment notification${toVerifyCount === 1 ? '' : 's'} · ${base}` : base;
-  }, [toVerifyCount, canConfirm]);
+    const waiting = [
+      canConfirm && toVerifyCount > 0 ? `(${toVerifyCount}) Payment notification${toVerifyCount === 1 ? '' : 's'}` : '',
+      support.unread > 0 ? `(${support.unread}) Customer message${support.unread === 1 ? '' : 's'}` : '',
+    ].filter(Boolean);
+    document.title = [...waiting, base].join(' · ');
+  }, [toVerifyCount, canConfirm, support.unread]);
 
   const go = (s: AdminSection) => {
     setSection(s);
@@ -194,6 +190,10 @@ export const AdminDashboard: React.FC = () => {
 
   const content = !allowed(current) ? (
     <NoAccess area={current.label.toLowerCase()} />
+  ) : orderView === 'delivered' ? (
+    <StatsGate title="Delivered Orders" note="Completed orders show what the business has sold, so they open with the Sales Statistics password.">
+      <OrdersSection view={orderView} openOrderId={openOrderId} setOpenOrderId={setOpenOrderId} />
+    </StatsGate>
   ) : orderView ? (
     <OrdersSection view={orderView} openOrderId={openOrderId} setOpenOrderId={setOpenOrderId} />
   ) : section === 'dashboard' ? (
@@ -204,16 +204,18 @@ export const AdminDashboard: React.FC = () => {
     <InventorySection />
   ) : section === 'customers' ? (
     <CustomersSection openOrder={setOpenOrderId} />
+  ) : section === 'messages' ? (
+    <MessagesSection />
   ) : section === 'homepage' ? (
     <HomepageSection />
   ) : section === 'reports' ? (
-    <ReportsSection />
+    <StatsGate title="Sales & Reports"><ReportsSection /></StatsGate>
   ) : section === 'payments' ? (
     <PaymentsSection />
   ) : section === 'payment-notifications' ? (
     <PaymentNotificationsSection openOrder={setOpenOrderId} />
   ) : section === 'funds' ? (
-    <FundTrackingSection />
+    <StatsGate title="Fund Tracking"><FundTrackingSection /></StatsGate>
   ) : section === 'discounts' ? (
     <DiscountsSection />
   ) : section === 'access' ? (
@@ -241,6 +243,9 @@ export const AdminDashboard: React.FC = () => {
             <span className="flex-1 text-left">{item.label}</span>
             {(item.id === 'payments' || item.id === 'payment-notifications') && toVerifyCount > 0 && (
               <span className="text-[10px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1.5 py-0.5 tabular-nums">{toVerifyCount}</span>
+            )}
+            {item.id === 'messages' && support.unread > 0 && (
+              <span className="text-[10px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1.5 py-0.5 tabular-nums">{support.unread}</span>
             )}
             {item.id === 'pending-orders' && pendingCount > 0 && (
               <span className="text-[10px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1.5 py-0.5 tabular-nums">{pendingCount}</span>
@@ -300,16 +305,22 @@ export const AdminDashboard: React.FC = () => {
         </button>
         <p className="text-sm font-bold">{current.label}</p>
         <div className="flex items-center">
+        {can('support') && (
+          <button onClick={() => go('messages')} aria-label={`${support.unread} unread customer conversations`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
+            <MessagesSquare className="w-5 h-5" />
+            {support.unread > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{support.unread}</span>}
+          </button>
+        )}
         {canConfirm && (
           <button onClick={() => go('payment-notifications')} aria-label={`${toVerifyCount} payment notifications waiting`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
             <BellRing className="w-5 h-5" />
             {toVerifyCount > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{toVerifyCount}</span>}
           </button>
         )}
-        <button onClick={() => go('pending-orders')} aria-label={`${pendingCount} new orders waiting for a transport fee`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
+        {ORDER_READERS.some(p => can(p)) && <button onClick={() => go('pending-orders')} aria-label={`${pendingCount} new orders waiting for a transport fee`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
           <Clock className="w-5 h-5" />
           {pendingCount > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{pendingCount}</span>}
-        </button>
+        </button>}
         </div>
       </header>
 
@@ -330,7 +341,7 @@ export const AdminDashboard: React.FC = () => {
       )}
 
       <main id="admin-main" className="flex-1 min-w-0 p-4 sm:p-6 pb-[calc(2rem+env(safe-area-inset-bottom))]">
-        <div className="max-w-6xl mx-auto">{content}</div>
+        <div className="max-w-6xl mx-auto"><StatsUnlockedBar />{content}</div>
       </main>
 
       {/* Order details opened from the dashboard or a customer profile */}

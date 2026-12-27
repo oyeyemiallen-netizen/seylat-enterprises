@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { DeliveryAddress, PaymentMethod } from '../../types';
 import { X, CreditCard, Banknote, Landmark, User, AlertTriangle, MapPin, Pencil, Plus, Star, Phone, Mail, Check } from 'lucide-react';
-import { findCartProblems } from '../../services/operations';
+import { findCartProblems, readCustomerLimits } from '../../services/operations';
 import { addressLine, normalizePhone } from '../../utils/format';
 import { accountDiscountLine, orderLineLabel } from '../../utils/discounts';
 import { AddressFields, AddressForm, addressFromFields, addressProblem, emptyAddressFields, fieldsFromAddress } from './AddressForm';
@@ -65,7 +65,15 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ tipAmount, onClose
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('bank_transfer');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const stockProblems = findCartProblems(cart, allProducts);
+  // The customer's own quotas (special arrangement) replace products' normal max per order.
+  const [limits, setLimits] = useState<Map<string, number> | undefined>(undefined);
+  useEffect(() => {
+    if (!currentUser?.id) return;
+    let live = true;
+    readCustomerLimits(currentUser.id).then(m => { if (live) setLimits(m); });
+    return () => { live = false; };
+  }, [currentUser?.id]);
+  const stockProblems = findCartProblems(cart, allProducts, limits);
 
   // The transportation cost is set by staff after reviewing the address, then sent on the invoice.
   // The customer's own account discount (set by SEYLAT staff), applied automatically to the products.

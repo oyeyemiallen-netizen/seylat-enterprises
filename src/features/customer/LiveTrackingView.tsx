@@ -1,6 +1,6 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
-import { Bike, MapPin, Phone, CheckCircle2, Circle, Store, XCircle, Receipt, Clock, Loader2 } from 'lucide-react';
+import { Bike, MapPin, Phone, CheckCircle2, Circle, Store, XCircle, Receipt, Clock, Loader2, Headset } from 'lucide-react';
 import {
   addressLine,
   formatDateTime,
@@ -11,6 +11,7 @@ import {
   statusReachedAt,
 } from '../../utils/format';
 import { OrderPaymentPanel, OrderUpdates } from './OrderPaymentPanel';
+import { orderRef } from '../../services/support';
 import { orderLevelLines, orderLineLabel, productDiscount } from '../../utils/discounts';
 
 const STEP_HINTS: Record<string, string> = {
@@ -29,7 +30,7 @@ const STEP_HINTS: Record<string, string> = {
  * which only SEYLAT staff can change, so the customer sees exactly what the store has recorded.
  */
 export const LiveTrackingView: React.FC = () => {
-  const { orders, ordersLoaded, activeOrderId, setActiveOrderId, activeOrder, storeProfile, setActiveTab, currentUser, openAuth } = useApp();
+  const { orders, ordersLoaded, activeOrderId, setActiveOrderId, activeOrder, storeProfile, setActiveTab, currentUser, openAuth, openSupport } = useApp();
 
   if (!currentUser) {
     return (
@@ -168,6 +169,9 @@ export const LiveTrackingView: React.FC = () => {
 
         <OrderPaymentPanel order={order} />
         <OrderUpdates order={order} />
+        <button onClick={() => openSupport({ order: orderRef(order) })} className="w-full min-h-[46px] rounded-2xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-emerald-950 text-xs font-bold flex items-center justify-center gap-2">
+          <Headset className="w-4 h-4 text-emerald-700" /> Ask customer care about this order
+        </button>
 
         {/* Address */}
         <section className="p-4 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-3 text-xs">
@@ -224,8 +228,11 @@ export const LiveTrackingView: React.FC = () => {
               );
             })()}
             <div className="flex justify-between"><span>Transportation</span><span className="tabular-nums">{order.status === 'awaiting_transport_fee' ? 'Being calculated' : `${storeProfile.currencySymbol}${order.deliveryFee.toLocaleString()}`}</span></div>
+            {(order.charges ?? []).map(c => <div key={c.id} className="flex justify-between"><span>{c.label}</span><span className="tabular-nums">{storeProfile.currencySymbol}{c.amount.toLocaleString()}</span></div>)}
             {order.tip > 0 && <div className="flex justify-between"><span>Rider tip</span><span className="tabular-nums">{storeProfile.currencySymbol}{order.tip.toLocaleString()}</span></div>}
             <div className="flex justify-between font-extrabold text-sm text-slate-950 pt-1"><span>Total</span><span className="tabular-nums">{storeProfile.currencySymbol}{order.total.toLocaleString()}</span></div>
+            {(order.editCount ?? 0) > 0 && <p className="text-[11px] text-slate-500 pt-1">Updated by Seylat Enterprises on {new Date(order.lastEditAt ?? order.updatedAt ?? '').toLocaleString()}.</p>}
+            {(order.amountReceived ?? 0) > order.total && order.status !== 'cancelled' && <p className="text-[11px] font-semibold text-violet-800">{storeProfile.currencySymbol}{((order.amountReceived ?? 0) - order.total).toLocaleString()} is due back to you after the update.</p>}
           </div>
         </section>
       </div>

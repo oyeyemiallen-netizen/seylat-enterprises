@@ -61,6 +61,31 @@ service cloud.firestore {
       return isOwner() || (isAdmin() && me().permissions is list && area in me().permissions);
     }
 
+    // ---- Sales Statistics password ----------------------------------
+    // The password is checked by Firebase Authentication, as the password of a separate "lock" login
+    // named in security/salesStats. That login's only power is to write a short permit for one staff
+    // member's current sign-in (statsUnlocks/{uid}_{auth_time}). Delivered orders and the payment ledger,
+    // which every sales figure is worked out from, are readable by staff only while a permit is valid.
+    function mayUnlockStats() {
+      return can('reports') || can('payments');
+    }
+
+    function statsLockPath() {
+      return /databases/$(database)/documents/security/salesStats;
+    }
+
+    function permitPath() {
+      return /databases/$(database)/documents/statsUnlocks/$(uid() + '_' + string(request.auth.token.auth_time));
+    }
+
+    function statsUnlocked() {
+      return mayUnlockStats()
+        && exists(permitPath())
+        && get(permitPath()).data.grantedAt + duration.value(15, 'm') > request.time
+        // A new password replaces the lock login, which ends every permit given with the old one.
+        && get(permitPath()).data.lockUid == get(statsLockPath()).data.uid;
+    }
+
     // The business owner's account. Only this verified email can create the first owner profile.
     function isBootstrapOwnerEmail() {
       return signedIn()
@@ -323,7 +348,7 @@ service cloud.firestore {
     // Staff with the discounts permission may add, change or remove an order's discount, only before
     // any payment is submitted or confirmed, and never more than the products are worth.
     function discountChangeAllowed() {
-      return discountFieldsKept() || (
+      return discountFieldsKept() || isOrderEdit() || (
         can('discounts')
         && existing().status in ['awaiting_transport_fee', 'awaiting_payment']
         && existing().paymentStatus in ['pending', 'rejected']
@@ -350,6 +375,9 @@ service cloud.firestore {
         && incoming().paymentStatus == 'pending'
         && incoming().get('amountReceived', 0) == 0
         && !incoming().keys().hasAny(['receiptNumber', 'paidAt', 'paymentConfirmedBy', 'paymentConfirmedAt', 'paymentSubmission'])
+        // Extra charges, staff authorship and edit counters are written by staff only.
+        && !incoming().keys().hasAny(['extraCharges', 'charges', 'source', 'createdByStaff', 'guestCustomer',
+                                      'editCount', 'lastEditAt', 'lastEditBy', 'lastEditByName'])
         && incoming().stockDeducted == false
         && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 60
         && incoming().subtotal is number && incoming().subtotal > 0
@@ -365,17 +393,69 @@ service cloud.firestore {
       return incoming().get(key, null) == existing().get(key, null);
     }
 
-    // Money and identity of an order never change, except the transport cost set by staff.
-    function orderMoneyConsistent() {
-      return same('customerId') && same('orderNumber') && same('items')
-        && same('subtotal') && same('tip')
-        && incoming().deliveryFee is number && incoming().deliveryFee >= 0
-        && incoming().total == incoming().subtotal + incoming().deliveryFee + incoming().tip - incoming().discount;
+    // Staff order editing (owner and managers: orders + discounts). Contents, prices, charges, discount and
+    // customer details may change; the order's identity, delivery status, stock flags and money already
+    // received may not. Each edit bumps editCount and names the editor; the change itself is recorded in
+    // orderEdits. Extra money is never marked as paid.
+    function isOrderEdit() {
+      return can('orders') && can('discounts')
+        && existing().status != 'cancelled' && existing().paymentStatus != 'refunded'
+        && incoming().lastEditBy == uid()
+        && incoming().editCount == existing().get('editCount', 0) + 1
+        && same('status') && same('customerId') && same('orderNumber') && same('tip')
+        && same('stockDeducted') && same('stockRestored')
+        && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 60
+        && incoming().subtotal is number && incoming().subtotal >= 0
+        && incoming().discount is number && incoming().discount >= 0 && incoming().discount <= incoming().subtotal
+        && incoming().get('extraCharges', 0) is number && incoming().get('extraCharges', 0) >= 0
+        && incoming().get('charges', []) is list && incoming().get('charges', []).size() <= 20
+        && (incoming().paymentStatus != 'paid' || !('amountReceived' in incoming())
+            || incoming().amountReceived >= incoming().total);
     }
 
-    // The transport cost can only change before any payment is submitted or confirmed.
+    // Money and identity of an order never change, except the transport cost set by staff and staff edits.
+    function orderMoneyConsistent() {
+      return same('customerId') && same('orderNumber')
+        && ((same('items') && same('subtotal') && same('tip') && same('extraCharges') && same('charges')) || isOrderEdit())
+        && incoming().deliveryFee is number && incoming().deliveryFee >= 0
+        && incoming().total == incoming().subtotal + incoming().deliveryFee + incoming().tip
+                               + incoming().get('extraCharges', 0) - incoming().discount;
+    }
+
+    // An order staff create for a customer (registered, or someone without an account). Nothing is paid;
+    // with a transport cost the invoice is issued at once and the stock is reserved in the same write.
+    function isValidStaffOrder(orderId) {
+      return can('orders') && can('discounts')
+        && incoming().id == orderId
+        && incoming().keys().hasAll(['id', 'orderNumber', 'customerId', 'items', 'status', 'subtotal',
+                                     'deliveryFee', 'tip', 'discount', 'total', 'paymentMethod',
+                                     'paymentStatus', 'stockDeducted', 'deliveryAddress', 'statusHistory'])
+        && incoming().source == 'admin' && incoming().createdByStaff.uid == uid()
+        && incoming().status in ['awaiting_transport_fee', 'awaiting_payment']
+        && incoming().paymentStatus == 'pending'
+        && incoming().get('amountReceived', 0) == 0
+        && !incoming().keys().hasAny(['receiptNumber', 'paidAt', 'paymentConfirmedBy', 'paymentConfirmedAt',
+                                      'paymentSubmission', 'editCount'])
+        && incoming().stockDeducted == (incoming().status == 'awaiting_payment')
+        && (incoming().status == 'awaiting_payment' || incoming().deliveryFee == 0)
+        && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 60
+        && incoming().subtotal is number && incoming().subtotal >= 0
+        && incoming().deliveryFee is number && incoming().deliveryFee >= 0
+        && incoming().tip is number && incoming().tip >= 0
+        && incoming().discount is number && incoming().discount >= 0 && incoming().discount <= incoming().subtotal
+        && incoming().get('extraCharges', 0) is number && incoming().get('extraCharges', 0) >= 0
+        && incoming().total == incoming().subtotal + incoming().deliveryFee + incoming().tip
+                               + incoming().get('extraCharges', 0) - incoming().discount
+        && incoming().paymentMethod in ['cash_on_delivery', 'pos_on_delivery', 'bank_transfer']
+        && ((incoming().get('guestCustomer', false) == true && incoming().customerId == 'guest-' + orderId)
+            || (incoming().get('guestCustomer', false) == false
+                && exists(userPath(incoming().customerId))
+                && get(userPath(incoming().customerId)).data.role == 'customer'));
+    }
+
+    // The transport cost can only change before any payment is submitted or confirmed (or in a staff edit).
     function transportChangeAllowed() {
-      return same('deliveryFee') || (
+      return same('deliveryFee') || isOrderEdit() || (
         existing().status in ['awaiting_transport_fee', 'awaiting_payment']
         && existing().paymentStatus in ['pending', 'rejected']
         && can('orders'));
@@ -391,6 +471,9 @@ service cloud.firestore {
 
     function paymentChangeAllowed() {
       return (same('paymentStatus') && paymentFieldsKept())
+        // A staff edit that makes a paid order cost more leaves the extra unpaid (partly paid).
+        || (isOrderEdit() && paymentFieldsKept() && existing().paymentStatus == 'paid'
+            && incoming().paymentStatus == 'partial' && incoming().get('amountReceived', 0) < incoming().total)
         // Authorised staff mark a submitted payment as being checked.
         || (can('payments') && existing().paymentStatus == 'submitted' && incoming().paymentStatus == 'verifying' && paymentFieldsKept())
         // Authorised staff confirm money they verified: part (partial) or all of it (paid, with a receipt).
@@ -415,7 +498,11 @@ service cloud.firestore {
     // Fulfilment and delivery only start once the payment is confirmed in full.
     function fulfilmentNeedsPayment() {
       return !(incoming().status in ['payment_confirmed', 'processing', 'ready', 'out_for_delivery', 'delivered'])
-        || incoming().paymentStatus == 'paid';
+        || incoming().paymentStatus == 'paid'
+        // Editing never changes the delivery status, even when it leaves a balance to pay.
+        || (isOrderEdit() && same('status'))
+        // A part payment of that balance keeps the delivery status too.
+        || (same('status') && existing().paymentStatus == 'partial' && incoming().paymentStatus == 'partial');
     }
 
     // The only change a customer can make: send their payment details after the invoice is issued.
@@ -430,13 +517,22 @@ service cloud.firestore {
         && incoming().paymentSubmission is map;
     }
 
-    match /orders/{orderId} {
-      // Customers only ever see their own orders.
-      allow get: if isValidId(orderId) && (isOwnOrder() || staffCanSeeOrders());
-      allow list: if isOwnOrder() || staffCanSeeOrders();
+    // Records about one order follow the order: once it is delivered they need the statistics password too.
+    function orderNotDelivered(orderId) {
+      return get(/databases/$(database)/documents/orders/$(orderId)).data.status != 'delivered';
+    }
 
-      // Only active customers place orders, for themselves, as new unpaid orders.
-      allow create: if isValidId(orderId) && isCustomer() && incoming().id == orderId && isValidNewOrder();
+    match /orders/{orderId} {
+      // Customers only ever see their own orders. Staff need the statistics password for delivered ones.
+      allow get: if isValidId(orderId)
+        && (isOwnOrder() || (staffCanSeeOrders() && (resource.data.status != 'delivered' || statsUnlocked())));
+      allow list: if isOwnOrder() || (staffCanSeeOrders() && (resource.data.status != 'delivered' || statsUnlocked()));
+
+      // Only active customers place orders, for themselves, as new unpaid orders; or authorised staff
+      // create one on a customer's behalf.
+      allow create: if isValidId(orderId) && (
+        (isCustomer() && incoming().id == orderId && isValidNewOrder())
+        || isValidStaffOrder(orderId));
 
       allow update: if isValidId(orderId) && (
         customerSubmitsPayment()
@@ -456,7 +552,8 @@ service cloud.firestore {
     // an order is cancelled or removed. Only staff allowed to handle payments (or see reports) read it.
     // ---------------------------------------------------------------
     match /paymentRecords/{recordId} {
-      allow get, list: if can('payments') || can('reports');
+      allow get, list: if (can('payments') || can('reports'))
+        && (statsUnlocked() || orderNotDelivered(resource.data.orderId));
       allow create: if isValidId(recordId) && incoming().id == recordId && incoming().by == uid()
         && incoming().orderId is string && incoming().amount is number && incoming().amount >= 0
         && (
@@ -505,6 +602,182 @@ service cloud.firestore {
               && getAfter(/databases/$(database)/documents/orders/$(incoming().orderId)).data.discountLines[0].approvedBy == incoming().approvedBy)
         );
       allow update, delete: if false;
+    }
+
+    // Which login holds the Sales Statistics password. Only the owner sets it, and only within five minutes
+    // of proving who they are again, so an owner session left open is not enough to replace it.
+    match /security/salesStats {
+      allow get: if mayUnlockStats();
+      allow create, update: if isOwner()
+        && request.time.toMillis() / 1000 - request.auth.token.auth_time < 300
+        && incoming().keys().hasOnly(['uid', 'loginEmail', 'updatedAt', 'updatedBy', 'updatedByName'])
+        && isNonEmptyString(incoming().uid, 128) && incoming().uid != uid()
+        && isNonEmptyString(incoming().loginEmail, 200)
+        && incoming().updatedBy == uid();
+    }
+
+    // Permits. Written only by the lock login (so only after the right password), and only for the owner
+    // or an active admin allowed to handle payments or reports. Never for sales or inventory staff.
+    match /statsUnlocks/{permitId} {
+      allow create, update: if signedIn()
+        && uid() == get(statsLockPath()).data.uid
+        && incoming().keys().hasOnly(['uid', 'session', 'lockUid', 'grantedAt'])
+        && incoming().uid is string && incoming().session is string
+        && permitId == incoming().uid + '_' + incoming().session
+        && incoming().lockUid == uid()
+        && incoming().grantedAt == request.time
+        && permitAllowedFor(get(userPath(incoming().uid)).data);
+      allow delete: if signedIn() && (existing().lockUid == uid() || existing().uid == uid());
+    }
+
+    function permitAllowedFor(person) {
+      return person.status == 'active' && (person.role == 'owner'
+        || (person.role == 'admin' && person.permissions.hasAny(['payments', 'reports'])));
+    }
+
+    // Staff changes to orders (created / edited), with the order before and after. Permanent.
+    match /orderEdits/{editId} {
+      allow get, list: if staffCanSeeOrders() && (statsUnlocked() || orderNotDelivered(resource.data.orderId));
+      allow create: if isValidId(editId) && can('orders') && incoming().id == editId && incoming().by == uid()
+        && incoming().orderId is string && incoming().kind in ['created', 'edited'];
+      allow update, delete: if false;
+    }
+
+    // A customer's special arrangement: negotiated prices and quantity quotas. The customer can read their
+    // own (the app applies their quotas at checkout); only staff with the discounts permission change it.
+    match /customerAgreements/{customerId} {
+      allow get: if isValidId(customerId) && ((signedIn() && uid() == customerId) || staffCanSeeOrders());
+      allow list: if staffCanSeeOrders();
+      allow create, update: if isValidId(customerId) && can('discounts')
+        && incoming().keys().hasOnly(['customerId', 'customerName', 'specialPrices', 'limits', 'note',
+                                      'updatedAt', 'updatedBy', 'updatedByName'])
+        && incoming().customerId == customerId && incoming().updatedBy == uid()
+        && incoming().specialPrices is list && incoming().specialPrices.size() <= 200
+        && incoming().limits is list && incoming().limits.size() <= 200
+        && get(userPath(customerId)).data.role == 'customer';
+      allow delete: if can('discounts');
+    }
+
+    // ---------------------------------------------------------------
+    // Customer care messages. A customer reaches only their own conversations; staff need the 'support'
+    // permission. Each message is written together with its conversation's summary, and neither is accepted
+    // without the other. Messages can never be edited or deleted, and an id can be used only once.
+    // ---------------------------------------------------------------
+    function conversationPath(id) {
+      return /databases/$(database)/documents/conversations/$(id);
+    }
+
+    function messagePath(id, messageId) {
+      return /databases/$(database)/documents/conversations/$(id)/messages/$(messageId);
+    }
+
+    // The conversation summary describes a message this person is adding in the same write.
+    function carriesNewMessage(id, side) {
+      return incoming().lastFrom == side
+        && incoming().lastAt == request.time
+        && isNonEmptyString(incoming().lastText, 140)
+        && isValidId(incoming().lastMessageId)
+        && !exists(messagePath(id, incoming().lastMessageId))
+        && existsAfter(messagePath(id, incoming().lastMessageId))
+        && getAfter(messagePath(id, incoming().lastMessageId)).data.senderId == uid()
+        && getAfter(messagePath(id, incoming().lastMessageId)).data.from == side;
+    }
+
+    // Name, phone and email always come from the customer's own profile.
+    function contactIsMine() {
+      return incoming().customerName == me().name
+        && incoming().customerPhone == me().phone
+        && incoming().customerEmail == me().get('email', '');
+    }
+
+    // An attached product is a real one, and an attached order is the customer's own.
+    function attachmentsValid(data) {
+      return (!('product' in data) || (
+          data.product.keys().hasOnly(['id', 'name', 'imageUrl'])
+          && isValidId(data.product.id)
+          && data.product.imageUrl is string && data.product.imageUrl.size() <= 1000
+          && get(/databases/$(database)/documents/products/$(data.product.id)).data.name == data.product.name))
+        && (!('order' in data) || (
+          data.order.keys().hasOnly(['id', 'orderNumber'])
+          && isValidId(data.order.id)
+          && get(/databases/$(database)/documents/orders/$(data.order.id)).data.customerId == uid()
+          && get(/databases/$(database)/documents/orders/$(data.order.id)).data.orderNumber == data.order.orderNumber));
+    }
+
+    // "Delivered" and "read" marks for one side: only ever set to now, and unread only ever cleared.
+    function receiptValid(unread, readAt, deliveredAt) {
+      return changesOnly([unread, readAt, deliveredAt])
+        && incoming()[deliveredAt] == request.time
+        && (same(unread) || (incoming()[unread] == 0 && incoming()[readAt] == request.time))
+        && (same(readAt) || incoming()[readAt] == request.time);
+    }
+
+    match /conversations/{conversationId} {
+      allow get, list: if (signedIn() && resource.data.customerId == uid()) || can('support');
+
+      allow create: if isValidId(conversationId) && isCustomer()
+        && incoming().keys().hasOnly(['id', 'customerId', 'customerName', 'customerPhone', 'customerEmail', 'topic',
+                                      'product', 'order', 'status', 'createdAt', 'lastAt', 'lastText', 'lastFrom',
+                                      'lastMessageId', 'lastCustomerAt', 'staffUnread', 'customerUnread'])
+        && incoming().id == conversationId && incoming().customerId == uid()
+        && contactIsMine()
+        && incoming().topic in ['product', 'order', 'payment', 'delivery', 'complaint', 'suggestion', 'other']
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time && incoming().lastCustomerAt == request.time
+        && incoming().staffUnread == 1 && incoming().customerUnread == 0
+        && attachmentsValid(incoming())
+        && carriesNewMessage(conversationId, 'customer');
+
+      allow update: if isValidId(conversationId) && (
+        // The customer writes again (which also opens a resolved conversation).
+        (isCustomer() && existing().customerId == uid()
+          && changesOnly(['customerName', 'customerPhone', 'customerEmail', 'product', 'order', 'status', 'lastAt',
+                          'lastText', 'lastFrom', 'lastMessageId', 'lastCustomerAt', 'staffUnread', 'customerUnread',
+                          'customerReadAt', 'customerDeliveredAt'])
+          && contactIsMine()
+          && incoming().status == 'open' && incoming().lastCustomerAt == request.time
+          && incoming().staffUnread == existing().staffUnread + 1 && incoming().customerUnread == 0
+          && incoming().customerReadAt == request.time && incoming().customerDeliveredAt == request.time
+          && (same('product') || attachmentsValid({'product': incoming().product}))
+          && (same('order') || attachmentsValid({'order': incoming().order}))
+          && carriesNewMessage(conversationId, 'customer'))
+        || (isCustomer() && existing().customerId == uid()
+          && receiptValid('customerUnread', 'customerReadAt', 'customerDeliveredAt'))
+        // Customer care replies.
+        || (can('support')
+          && changesOnly(['status', 'lastAt', 'lastText', 'lastFrom', 'lastMessageId', 'lastStaffAt', 'staffUnread',
+                          'customerUnread', 'staffReadAt', 'staffDeliveredAt'])
+          && incoming().status == 'open' && incoming().lastStaffAt == request.time
+          && incoming().customerUnread == existing().customerUnread + 1 && incoming().staffUnread == 0
+          && incoming().staffReadAt == request.time && incoming().staffDeliveredAt == request.time
+          && carriesNewMessage(conversationId, 'staff'))
+        || (can('support') && receiptValid('staffUnread', 'staffReadAt', 'staffDeliveredAt'))
+        // Customer care resolves or reopens.
+        || (can('support') && changesOnly(['status', 'statusAt', 'statusBy'])
+          && incoming().status in ['open', 'resolved']
+          && incoming().statusAt == request.time && incoming().statusBy == uid())
+      );
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get, list: if signedIn()
+          && (get(conversationPath(conversationId)).data.customerId == uid() || can('support'));
+        allow create: if isValidId(conversationId) && isValidId(messageId)
+          && incoming().keys().hasOnly(['id', 'from', 'senderId', 'senderName', 'text', 'at', 'product', 'order'])
+          && incoming().id == messageId && incoming().senderId == uid()
+          && isNonEmptyString(incoming().text, 2000)
+          && isNonEmptyString(incoming().senderName, 120)
+          && incoming().at == request.time
+          && getAfter(conversationPath(conversationId)).data.lastMessageId == messageId
+          && getAfter(conversationPath(conversationId)).data.lastAt == request.time
+          && ((incoming().from == 'customer' && isCustomer()
+                && getAfter(conversationPath(conversationId)).data.customerId == uid()
+                && incoming().senderName == me().name
+                && attachmentsValid(incoming()))
+            || (incoming().from == 'staff' && can('support')
+                && !incoming().keys().hasAny(['product', 'order'])));
+        allow update, delete: if false;
+      }
     }
 
     // Each bank / POS reference can be confirmed once only, so one transfer is never counted twice.

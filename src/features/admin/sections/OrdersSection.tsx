@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ShoppingBag, Check, X, ChevronRight, Bike, Phone, MapPin, Wallet, AlertTriangle, Loader2, Download, FileText, ReceiptText, Truck, BadgePercent } from 'lucide-react';
+import { ShoppingBag, Check, X, ChevronRight, Bike, Phone, MapPin, Wallet, AlertTriangle, Loader2, Download, FileText, ReceiptText, Truck, BadgePercent, PencilLine, Plus, History, Lock } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { Order, OrderStatus } from '../../../types';
 import {
@@ -26,6 +26,13 @@ import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../../orders/
 import { OrderDiscountEditor } from './OrderDiscountEditor';
 import { ConfirmPaymentButton, PaymentConfirmedLabel } from './ConfirmPaymentButton';
 import { discountEditable, orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../../utils/discounts';
+import { OrderEditor } from './OrderEditor';
+import { useOrderEdits } from './useAdminData';
+import { OrderEditRecord, OrderSnapshot } from '../../../types';
+
+/** Editing order contents and creating orders changes money and stock: owner and managers (orders + discounts). */
+export const canEditOrders = (can: (a: 'orders' | 'discounts') => boolean) => can('orders') && can('discounts');
+export const orderEditable = (o: Order) => o.status !== 'cancelled' && o.paymentStatus !== 'refunded';
 
 export type OrderView = 'pending' | 'active' | 'delivered' | 'cancelled' | 'all';
 
@@ -49,11 +56,12 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
   openOrderId,
   setOpenOrderId,
 }) => {
-  const { orders, storeProfile, can, ordersLoaded } = useApp();
+  const { orders, storeProfile, can, ordersLoaded, stats } = useApp();
   const sym = storeProfile.currencySymbol;
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'any'>('any');
   const [period, setPeriod] = useState<'any' | 'today' | '7' | '30'>('any');
+  const [creating, setCreating] = useState(false);
 
   const list = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -80,7 +88,12 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
       <SectionHeader
         title={title}
         subtitle={subtitle}
-        actions={<Btn small onClick={exportCsv} disabled={!list.length}><Download className="w-3.5 h-3.5" /> Export CSV</Btn>}
+        actions={
+          <div className="flex flex-wrap gap-2">
+            {canEditOrders(can) && <Btn small tone="primary" onClick={() => setCreating(true)}><Plus className="w-3.5 h-3.5" /> Create New Order</Btn>}
+            <Btn small onClick={exportCsv} disabled={!list.length}><Download className="w-3.5 h-3.5" /> Export CSV</Btn>
+          </div>
+        }
       />
 
       <div className="flex flex-col sm:flex-row flex-wrap gap-2 mb-4">
@@ -99,6 +112,10 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
         </select>
       </div>
 
+      {view === 'all' && !stats.unlocked && (
+        <p className="mb-3 text-xs text-slate-500 flex items-center gap-1.5"><Lock className="w-3.5 h-3.5 shrink-0" /> Delivered orders are not listed while Sales Statistics is locked.</p>
+      )}
+
       <Card>
         {!ordersLoaded ? (
           <p className="text-xs text-slate-500 flex items-center gap-1.5 py-6 justify-center"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading orders…</p>
@@ -110,7 +127,7 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
               <button key={o.id} onClick={() => setOpenOrderId(o.id)} className="w-full py-3 flex items-center gap-3 text-left hover:bg-slate-50 rounded-lg px-1">
                 <div className="flex-1 min-w-0 grid sm:grid-cols-4 gap-x-3 gap-y-0.5 items-center">
                   <div className="min-w-0">
-                    <p className="text-xs font-extrabold font-mono text-slate-900">{o.orderNumber}</p>
+                    <p className="text-xs font-extrabold font-mono text-slate-900">{o.orderNumber}{o.source === 'admin' && <span className="ml-1.5 font-sans text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800">By staff</span>}{(o.editCount ?? 0) > 0 && <span className="ml-1 font-sans text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">Edited</span>}</p>
                     <p className="text-[11px] text-slate-500">{formatDateTime(o.createdAt)}</p>
                   </div>
                   <div className="min-w-0">
@@ -131,16 +148,20 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
       </Card>
 
       {openOrder && <OrderDetail order={openOrder} canManage={can('orders')} onClose={() => setOpenOrderId(null)} />}
+      {creating && <OrderEditor mode="create" onClose={() => setCreating(false)} onCreated={id => setOpenOrderId(id)} />}
     </div>
   );
 };
 
 /** One order with every action staff can take on it. */
 export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: () => void }> = ({ order, canManage, onClose }) => {
-  const { storeProfile, actor, runAction, allProducts, can } = useApp();
+  const { storeProfile, actor, runAction, allProducts, mergedProducts, can } = useApp();
   const sym = storeProfile.currencySymbol;
   const [busy, setBusy] = useState<string | null>(null);
   const [discounting, setDiscounting] = useState(false);
+  const [editingOrder, setEditingOrder] = useState(false);
+  const canEdit = canEditOrders(can) && orderEditable(order);
+  const edits = useOrderEdits(canManage || can('payments') || can('discounts'), order.id);
   const canDiscount = can('discounts') && discountEditable(order);
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState('');
@@ -174,7 +195,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
   // Stock check before the items are reserved (when the transport fee is first set).
   const shortages = order.status === 'awaiting_transport_fee' && !order.stockDeducted
     ? order.items.filter(i => {
-        const live = allProducts.find(p => p.id === i.product.id);
+        const live = [...allProducts, ...mergedProducts].find(p => p.id === i.product.id);
         return !live || live.stockCount < i.quantity;
       })
     : [];
@@ -187,6 +208,9 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
           <span className="text-xs text-slate-500">Placed {formatDateTime(order.createdAt)}</span>
           {order.stockDeducted && <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-50 text-sky-800">Stock deducted</span>}
           {order.stockRestored && <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">Stock restored</span>}
+          {order.source === 'admin' && <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-800">Created by {order.createdByStaff?.name ?? 'staff'}{order.guestCustomer ? ' · customer without account' : ''}</span>}
+          {(order.editCount ?? 0) > 0 && <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">Edited {order.editCount}× · last by {order.lastEditByName} · {formatDateTime(order.lastEditAt)}</span>}
+          {canEdit && <Btn small tone="primary" className="ml-auto" onClick={() => setEditingOrder(true)}><PencilLine className="w-3.5 h-3.5" /> Edit Order</Btn>}
         </div>
 
         <PaymentConfirmedLabel order={order} />
@@ -263,7 +287,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
 
         <div className="grid sm:grid-cols-2 gap-3">
           <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
-            <p className="font-bold text-slate-900 flex items-center gap-1.5"><Phone className="w-3.5 h-3.5 text-emerald-700" /> Customer (registered account)</p>
+            <p className="font-bold text-slate-900 flex items-center gap-1.5"><Phone className="w-3.5 h-3.5 text-emerald-700" /> Customer {order.guestCustomer ? '(no account)' : '(registered account)'}</p>
             <p className="font-semibold text-slate-900">{order.customerName}</p>
             <p><a className="text-emerald-800 font-semibold" href={`tel:${order.customerPhone}`}>{order.customerPhone}</a></p>
             {order.customerEmail ? <p className="break-all"><a className="text-emerald-800" href={`mailto:${order.customerEmail}`}>{order.customerEmail}</a></p> : <p className="text-slate-400">No email on the account</p>}
@@ -280,6 +304,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
             <p className="font-bold text-slate-900 flex items-center gap-1.5"><Wallet className="w-3.5 h-3.5 text-emerald-700" /> Payment</p>
             <p>{PAYMENT_METHOD_LABELS[order.paymentMethod]} · <span className={`font-bold px-1.5 py-0.5 rounded ${PAYMENT_STATUS_STYLES[order.paymentStatus]}`}>{PAYMENT_STATUS_LABELS[order.paymentStatus]}</span></p>
             <p className="text-slate-600">Received (verified): <strong className="tabular-nums">{formatMoney(amountReceived(order), sym)}</strong> · Outstanding: <strong className="tabular-nums">{formatMoney(outstandingBalance(order), sym)}</strong></p>
+            {amountReceived(order) > order.total && order.status !== 'cancelled' && <p className="font-bold text-violet-800">Refundable difference after edit: {formatMoney(amountReceived(order) - order.total, sym)}</p>}
             {order.paymentSubmission && <p className="text-slate-500">Customer says: {PAYMENT_METHOD_LABELS[order.paymentSubmission.method]}, ref {order.paymentSubmission.reference}{order.paymentSubmission.evidenceId ? ' (evidence uploaded)' : ''}</p>}
             {order.paymentReference && order.paymentStatus === 'paid' && <p className="text-slate-500">Confirmed ref {order.paymentReference} by {order.paymentConfirmedByName} · {formatDateTime(order.paymentConfirmedAt)}</p>}
             <p className="text-[11px] text-slate-500">Confirm with the CONFIRM PAYMENT button above (staff with Payments access), or reject in Sales & Reports › Payments.</p>
@@ -323,7 +348,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
               const off = order.items.findIndex(x => x.product.id === i.product.id) === k ? productDiscount(order, i.product.id) : 0;
               return (
                 <div key={k} className="py-2 flex justify-between gap-3">
-                  <span>{i.quantity}× {i.product.name}{i.specialInstructions ? <em className="text-slate-500"> — {i.specialInstructions}</em> : null}</span>
+                  <span>{i.quantity}× {i.product.name} <span className="text-slate-500">@ {formatMoney(i.product.price, sym)}</span>{i.listPrice !== undefined && i.listPrice !== i.product.price ? <span className="text-amber-800"> (special price; SP {formatMoney(i.listPrice, sym)})</span> : null}{i.overrideNote ? <span className="block text-[10px] text-amber-800">{i.overrideNote}</span> : null}{i.specialInstructions ? <em className="text-slate-500"> — {i.specialInstructions}</em> : null}</span>
                   {off > 0 ? (
                     <span className="tabular-nums shrink-0 text-right">
                       <span className="line-through text-slate-400 mr-1.5">{formatMoney(value, sym)}</span>
@@ -349,6 +374,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
                 </>
               )}
               <div className="flex justify-between"><span>Transportation</span><span className="tabular-nums">{order.status === 'awaiting_transport_fee' ? 'Not set yet' : formatMoney(order.deliveryFee, sym)}</span></div>
+              {(order.charges ?? []).map(c => <div key={c.id} className="flex justify-between"><span>{c.label}</span><span className="tabular-nums">{formatMoney(c.amount, sym)}</span></div>)}
               {order.tip > 0 && <div className="flex justify-between"><span>Tip</span><span className="tabular-nums">{formatMoney(order.tip, sym)}</span></div>}
               <div className="flex justify-between font-extrabold text-slate-900 text-sm"><span>Total</span><span className="tabular-nums">{formatMoney(order.total, sym)}</span></div>
             </div>
@@ -365,6 +391,8 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
             </p>
           )}
         </div>
+
+        {edits.data.length > 0 && <OrderChangeHistory edits={edits.data} sym={sym} />}
 
         <div>
           <p className="text-xs font-bold text-slate-900 mb-1.5">Timeline</p>
@@ -383,8 +411,53 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
       </div>
       {openDoc && <OrderDocumentModal order={order} kind={openDoc} onClose={() => setOpenDoc(null)} />}
       {discounting && <OrderDiscountEditor order={order} onClose={() => setDiscounting(false)} />}
+      {editingOrder && <OrderEditor mode="edit" order={order} onClose={() => setEditingOrder(false)} />}
     </Modal>
   );
 };
 
 const PRE_PAYMENT = ['awaiting_transport_fee', 'awaiting_payment', 'payment_verification'];
+
+/** Every staff creation or edit of the order, with the order before and after. */
+const OrderChangeHistory: React.FC<{ edits: OrderEditRecord[]; sym: string }> = ({ edits, sym }) => (
+  <div>
+    <p className="text-xs font-bold text-slate-900 mb-1.5 flex items-center gap-1.5"><History className="w-3.5 h-3.5 text-emerald-700" /> Change history (staff only)</p>
+    <ol className="space-y-2">
+      {[...edits].reverse().map(e => (
+        <li key={e.id} className="p-2.5 rounded-xl border border-slate-200 text-[11px] space-y-1">
+          <p className="font-semibold text-slate-900">{e.kind === 'created' ? 'Order created' : 'Order edited'} by {e.byName} · {formatDateTime(e.at)}</p>
+          {e.reason && <p className="text-slate-600">Reason: {e.reason}</p>}
+          {e.before ? <SnapshotDiff before={e.before} after={e.after} sym={sym} /> : <p className="text-slate-600">{e.after.items.map(i => `${i.quantity}× ${i.name} @ ${formatMoney(i.price, sym)}`).join(', ')} · total {formatMoney(e.after.total, sym)}</p>}
+          {e.stockChanges.length > 0 && <p className="text-slate-500">Stock: {e.stockChanges.map(s => `${s.productName} ${s.delta > 0 ? '+' : ''}${s.delta}`).join(', ')}</p>}
+          {e.overrides.length > 0 && <p className="text-amber-800">Limits overridden: {e.overrides.join('; ')}</p>}
+          {(e.balanceDue > 0 && e.amountReceived > 0) && <p className="text-amber-800">Paid {formatMoney(e.amountReceived, sym)}; balance {formatMoney(e.balanceDue, sym)}</p>}
+          {e.refundDue > 0 && <p className="text-violet-800">Paid {formatMoney(e.amountReceived, sym)}; refundable {formatMoney(e.refundDue, sym)}</p>}
+        </li>
+      ))}
+    </ol>
+  </div>
+);
+
+const SnapshotDiff: React.FC<{ before: OrderSnapshot; after: OrderSnapshot; sym: string }> = ({ before, after, sym }) => {
+  const lines: string[] = [];
+  const key = (i: OrderSnapshot['items'][number]) => i.productId;
+  const b = new Map(before.items.map(i => [key(i), i]));
+  const a = new Map(after.items.map(i => [key(i), i]));
+  a.forEach((i, id) => {
+    const o = b.get(id);
+    if (!o) lines.push(`Added ${i.quantity}× ${i.name} @ ${formatMoney(i.price, sym)}`);
+    else {
+      if (o.quantity !== i.quantity) lines.push(`${i.name}: quantity ${o.quantity} → ${i.quantity}`);
+      if (o.price !== i.price) lines.push(`${i.name}: price ${formatMoney(o.price, sym)} → ${formatMoney(i.price, sym)}`);
+    }
+  });
+  b.forEach((o, id) => { if (!a.has(id)) lines.push(`Removed ${o.quantity}× ${o.name}`); });
+  const money = (label: string, x: number, y: number) => { if (x !== y) lines.push(`${label}: ${formatMoney(x, sym)} → ${formatMoney(y, sym)}`); };
+  money('Transportation', before.deliveryFee, after.deliveryFee);
+  money('Extra charges', before.extraCharges, after.extraCharges);
+  money('Discount', before.discount, after.discount);
+  if (before.customerName !== after.customerName || before.customerPhone !== after.customerPhone || before.customerEmail !== after.customerEmail) lines.push(`Customer: ${before.customerName}, ${before.customerPhone} → ${after.customerName}, ${after.customerPhone}`);
+  if (before.address !== after.address) lines.push(`Address: ${before.address} → ${after.address}`);
+  money('Total', before.total, after.total);
+  return <ul className="list-disc pl-4 text-slate-700">{lines.map((l, k) => <li key={k}>{l}</li>)}</ul>;
+};

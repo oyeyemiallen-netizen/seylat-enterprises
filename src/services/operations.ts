@@ -3,6 +3,7 @@ import { db } from './firebase';
 import { guessWholesaleUnit } from '../utils/wholesaleUnits';
 import {
   CartItem,
+  CustomerAgreement,
   Courier,
   CustomerDiscount,
   DiscountRecord,
@@ -31,7 +32,7 @@ export interface Actor {
 
 const inventoryLogRef = () => doc(collection(db, 'inventoryTransactions'));
 
-function inventoryEntry(
+export function inventoryEntry(
   actor: Actor,
   product: Pick<Product, 'id' | 'name'>,
   type: InventoryMovementType,
@@ -58,7 +59,7 @@ function inventoryEntry(
   };
 }
 
-const historyEntry = (actor: Actor, status: OrderStatus, note?: string): OrderStatusChange => ({
+export const historyEntry = (actor: Actor, status: OrderStatus, note?: string): OrderStatusChange => ({
   status,
   at: nowIso(),
   by: actor.uid,
@@ -70,7 +71,7 @@ const historyEntry = (actor: Actor, status: OrderStatus, note?: string): OrderSt
 // Orders
 // ---------------------------------------------------------------------------
 
-function newOrderNumber() {
+export function newOrderNumber() {
   const d = new Date();
   const ymd = `${String(d.getFullYear()).slice(2)}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
   return `SY-${ymd}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
@@ -87,14 +88,21 @@ export interface PlaceOrderInput {
 }
 
 /** Checks the cart against the live catalogue; returns problems a customer must fix before ordering. */
-export function findCartProblems(cart: CartItem[], products: Product[]): string[] {
+export function findCartProblems(cart: CartItem[], products: Product[], limits?: Map<string, number>): string[] {
   const byId = new Map(products.map(p => [p.id, p]));
+  const ordered = new Map<string, number>();
+  cart.forEach(i => ordered.set(i.product.id, (ordered.get(i.product.id) ?? 0) + i.quantity));
   const problems: string[] = [];
   for (const item of cart) {
     const live = byId.get(item.product.id);
     if (!live || live.active === false) problems.push(`${item.product.name} is no longer available.`);
     else if (!live.inStock || live.stockCount <= 0) problems.push(`${live.name} is out of stock.`);
     else if (item.quantity > live.stockCount) problems.push(`Only ${live.stockCount} × ${live.name} left in stock.`);
+    else {
+      // The customer's own quota replaces the normal max per order; staff can override either on the order.
+      const max = limits?.get(live.id) ?? live.maxPerOrder;
+      if (max !== undefined && max > 0 && (ordered.get(live.id) ?? 0) > max) problems.push(`You can order at most ${max} × ${live.name} at a time. Contact Seylat Enterprises for a larger quantity.`);
+    }
   }
   return problems;
 }
@@ -105,7 +113,7 @@ export function findCartProblems(cart: CartItem[], products: Product[]): string[
  * so the order starts as "Awaiting transportation fee" with a transport cost of 0.
  */
 export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
-  const problems = findCartProblems(input.cart, input.products);
+  const problems = findCartProblems(input.cart, input.products, await readCustomerLimits(input.customer.id));
   if (problems.length) throw new OperationError(problems.join(' '));
 
   const byId = new Map(input.products.map(p => [p.id, p]));
@@ -170,6 +178,17 @@ export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
   return order;
 }
 
+/** A customer's quantity limits from their special arrangement (customers may read only their own). */
+export async function readCustomerLimits(customerId: string): Promise<Map<string, number>> {
+  try {
+    const snap = await getDoc(doc(db, 'customerAgreements', customerId));
+    const limits = snap.exists() ? (snap.data() as CustomerAgreement).limits ?? [] : [];
+    return new Map(limits.map(l => [l.productId, l.maxQty]));
+  } catch {
+    return new Map();
+  }
+}
+
 /** A customer's account discount, or null. Customers may read only their own. */
 export async function readCustomerDiscount(customerId: string): Promise<CustomerDiscount | null> {
   try {
@@ -198,7 +217,7 @@ export async function setOrderDiscount(orderId: string, requests: DiscountReques
     const { lines, total: discount } = computeDiscount(order.items, requests);
     if (discount > order.subtotal) throw new OperationError('The discount cannot be more than the products are worth.');
     const before = order.discount ?? 0;
-    const total = order.subtotal + order.deliveryFee + order.tip - discount;
+    const total = order.subtotal + order.deliveryFee + order.tip + (order.extraCharges ?? 0) - discount;
     if (total < (order.amountReceived ?? 0)) throw new OperationError('The new total would be less than what the customer has already paid.');
     const at = nowIso();
     const sym = '₦';
@@ -304,7 +323,7 @@ export async function setTransportFee(orderId: string, fee: number, actor: Actor
     const at = nowIso();
     if (!order.stockDeducted) reserveStock(tx, order, orderId, productRefs, productSnaps, actor, at);
 
-    const total = order.subtotal + transport + order.tip - order.discount;
+    const total = order.subtotal + transport + order.tip + (order.extraCharges ?? 0) - order.discount;
     const first = order.status === 'awaiting_transport_fee';
     tx.update(orderRef, {
       deliveryFee: transport,
@@ -326,7 +345,7 @@ export async function setTransportFee(orderId: string, fee: number, actor: Actor
 }
 
 /** Takes an order's items out of stock inside a transaction; fails if anything is short. */
-function reserveStock(
+export function reserveStock(
   tx: Parameters<Parameters<typeof runTransaction>[1]>[0],
   order: Order,
   orderId: string,
@@ -601,8 +620,9 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
             statusHistory: arrayUnion(historyEntry(actor, 'payment_confirmed', 'Payment confirmed. Your official receipt is ready.')),
           }
         : {
-            status: 'awaiting_payment',
-            statusHistory: arrayUnion(historyEntry(actor, 'awaiting_payment', `Part payment of ${amount} confirmed. Balance to pay: ${order.total - after}.`)),
+            // An order already being fulfilled (edited after payment) keeps its delivery status.
+            status: PRE_PAYMENT_STATUSES.includes(order.status) ? 'awaiting_payment' : order.status,
+            statusHistory: arrayUnion(historyEntry(actor, PRE_PAYMENT_STATUSES.includes(order.status) ? 'awaiting_payment' : order.status, `Part payment of ${amount} confirmed. Balance to pay: ${order.total - after}.`)),
           }),
     });
     paymentRecord(tx, order, orderId, {
@@ -710,7 +730,35 @@ export async function deleteProduct(productId: string): Promise<void> {
   await deleteDoc(doc(db, 'products', productId));
 }
 
-const sameName = (a: string, b: string) => a.trim().toLowerCase().replace(/s+/g, ' ') === b.trim().toLowerCase().replace(/s+/g, ' ');
+/**
+ * A product name without the differences that do not matter: capitals, spaces and punctuation, and
+ * "by 24", "x24" and "*24" written differently. Sizes, counts and flavours still tell products apart.
+ */
+export const productNameKey = (name: string) =>
+  name.toLowerCase().replace(/[×✕*]/g, 'x').replace(/\bby\b/g, 'x').replace(/(\d)\.(?=\d)/g, '$1_').replace(/[^\p{L}\p{N}_]+/gu, '');
+
+/** Another product that already has this name, if any. Removed duplicates count too when they are passed in. */
+export const findSameName = (name: string, products: Product[], exceptId?: string) => {
+  const key = productNameKey(name);
+  return key ? products.find(p => p.id !== exceptId && productNameKey(p.name) === key) : undefined;
+};
+
+const sameName = (a: string, b: string) => productNameKey(a) === productNameKey(b);
+
+/**
+ * Removes duplicates of a product: each leaves the shop and the admin lists and points to the one kept.
+ * The kept product is not changed. Orders keep their own copy of what was bought and are not touched.
+ */
+export async function removeDuplicates(keepId: string, duplicateIds: string[]): Promise<void> {
+  await runTransaction(db, async tx => {
+    if (duplicateIds.includes(keepId)) throw new OperationError('The product being kept cannot also be removed.');
+    const snaps = await Promise.all([keepId, ...duplicateIds].map(id => tx.get(doc(db, 'products', id))));
+    if (snaps.some(s => !s.exists())) throw new OperationError('One of these products no longer exists.');
+    if ((snaps[0].data() as Product).mergedInto) throw new OperationError('The product being kept was itself removed as a duplicate.');
+    const at = nowIso();
+    snaps.slice(1).forEach(s => tx.update(s.ref, { mergedInto: keepId, mergedAt: at, active: false, featured: false, updatedAt: at }));
+  });
+}
 
 /**
  * Adds the demo products that are not in the catalogue yet, all in one batch. A demo product is skipped
@@ -925,13 +973,13 @@ export interface ImportPlan {
 
 /** Works out what an import would add, without writing anything. */
 export function planImport(rows: ImportRow[], catalogue: Product[]): ImportPlan {
-  const inCatalogue = new Set(catalogue.map(p => importKey(p.name)));
+  const inCatalogue = new Set(catalogue.map(p => productNameKey(p.name)));
   const idsInCatalogue = new Set(catalogue.map(p => p.id));
   const seen = new Map<string, { kept: ImportRow; ignored: ImportRow[] }>();
   const toAdd: ImportRow[] = [];
   const existing: string[] = [];
   for (const row of rows) {
-    const key = importKey(row.name);
+    const key = productNameKey(row.name);
     if (!key) continue;
     const prior = seen.get(key);
     if (prior) { prior.ignored.push(row); continue; }

@@ -31,7 +31,7 @@ const ACTION_LABELS: Record<DiscountRecord['action'], string> = {
  * Product prices in the catalogue are never changed by a discount.
  */
 export const DiscountsSection: React.FC = () => {
-  const { can, orders, storeProfile } = useApp();
+  const { can, orders, storeProfile, stats } = useApp();
   const sym = storeProfile.currencySymbol;
   const allowed = can('discounts');
   const [tab, setTab] = useState<Tab>('customers');
@@ -81,8 +81,8 @@ export const DiscountsSection: React.FC = () => {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
         <StatCard label="Customers with a discount" value={discounts.data.filter(d => d.active).length} icon={Users} tone="emerald" onClick={() => setTab('customers')} />
         <StatCard label="Orders open to discount" value={orders.filter(discountEditable).length} icon={ShoppingBag} tone="amber" onClick={() => setTab('orders')} />
-        <StatCard label="Discounts this month" value={formatMoney(thisMonth.reduce((s, o) => s + o.discount, 0), sym)} icon={BadgePercent} tone="sky" />
-        <StatCard label="Discounted orders (all time)" value={discounted.length} icon={History} tone="slate" onClick={() => setTab('records')} />
+        <StatCard label="Discounts this month" value={stats.unlocked ? formatMoney(thisMonth.reduce((s, o) => s + o.discount, 0), sym) : 'Locked'} icon={BadgePercent} tone="sky" />
+        <StatCard label="Discounted orders (all time)" value={stats.unlocked ? discounted.length : 'Locked'} icon={History} tone="slate" onClick={() => setTab('records')} />
       </div>
 
       <div role="tablist" aria-label="Discount views" className="flex gap-1 overflow-x-auto mb-3 -mx-1 px-1">

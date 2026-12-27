@@ -4,7 +4,7 @@ import { guessWholesaleUnit, isWholesaleUnit, WHOLESALE_UNITS, WholesaleUnit } f
 import { UNCATEGORIZED_LABEL } from '../../data/categories';
 import { useApp } from '../../context/AppContext';
 import { X, Upload, Sparkles, Check, Image as ImageIcon, Plus, Zap, Loader2, Trash2, RefreshCw, Undo2 } from 'lucide-react';
-import { createProduct, saveProductChanges } from '../../services/operations';
+import { createProduct, findSameName, saveProductChanges } from '../../services/operations';
 import {
   ACCEPT_ATTRIBUTE, deleteStoredImage, isPlaceholderImage, isStoredImage, PLACEHOLDER_IMAGE, prepareProductImage, PreparedImage, storeProductImage,
 } from '../../services/productImages';
@@ -102,10 +102,12 @@ const QUICK_STARTER_TEMPLATES: Array<{
 ];
 
 export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productToEdit, onClose }) => {
-  const { storeProfile, actor, runAction, allProducts, categories } = useApp();
+  const { storeProfile, actor, runAction, allProducts, mergedProducts, categories } = useApp();
   const [saving, setSaving] = useState(false);
   const [active, setActive] = useState(productToEdit ? productToEdit.active !== false : true);
   const [lowStockThreshold, setLowStockThreshold] = useState(productToEdit?.lowStockThreshold?.toString() || '');
+  // Normal purchasing limit per order (empty = no limit). Customer quotas and staff overrides take precedence.
+  const [maxPerOrder, setMaxPerOrder] = useState(productToEdit?.maxPerOrder?.toString() || '');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [name, setName] = useState(productToEdit?.name || '');
@@ -170,6 +172,16 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !actor) return;
+    // One entry per product: a new name, or a changed one, must not already be in use.
+    if (!productToEdit || name.trim() !== productToEdit.name.trim()) {
+      const match = findSameName(name, [...allProducts, ...mergedProducts], productToEdit?.id);
+      // A name that belonged to a removed duplicate points to the product that was kept.
+      const twin = match?.mergedInto ? allProducts.find(p => p.id === match.mergedInto && p.id !== productToEdit?.id) : match;
+      if (twin) {
+        setUploadError(`"${twin.name}" is already in the inventory${twin.active === false ? ' (hidden)' : ''}. Edit that product instead, or add the size, flavour or pack to this name.`);
+        return;
+      }
+    }
     // An empty selling price keeps (or makes) the product "needs a price": saved, but hidden from customers.
     const noPrice = price.trim() === '';
     const sellingPrice = noPrice ? 0 : Math.round(parseFloat(price));
@@ -179,6 +191,8 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
     }
     const parsedPrice = sellingPrice;
     const parsedThreshold = lowStockThreshold.trim() ? Math.max(0, parseInt(lowStockThreshold) || 0) : undefined;
+    // 0 means no limit (so a limit can be cleared on an existing product).
+    const parsedMax = maxPerOrder.trim() ? Math.max(0, parseInt(maxPerOrder) || 0) : 0;
     const parsedPrepTime = parseInt(prepTimeMinutes) || 5;
     const parsedStock = Math.max(0, parseInt(stockCount) || 0);
     const isAvailable = inStock && parsedStock > 0;
@@ -211,13 +225,14 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
         imageUrl: savedImage,
         active,
         lowStockThreshold: parsedThreshold,
+        ...(parsedMax > 0 || productToEdit.maxPerOrder ? { maxPerOrder: parsedMax } : {}),
         }, actor);
         await cleanUp(productToEdit.id, savedImage);
         return true;
       }, pendingImage ? 'Product saved with its new image' : 'Product saved');
     } else {
       const baseId = 'prod-' + name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-      const id = allProducts.some(p => p.id === baseId) ? `${baseId}-${Date.now().toString(36)}` : baseId;
+      const id = [...allProducts, ...mergedProducts].some(p => p.id === baseId) ? `${baseId}-${Date.now().toString(36)}` : baseId;
       ok = await runAction(async () => createProduct({
         id,
         name: name.trim(),
@@ -236,6 +251,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
         imageUrl: await finalImage(id),
         active,
         ...(parsedThreshold !== undefined ? { lowStockThreshold: parsedThreshold } : {}),
+        ...(parsedMax > 0 ? { maxPerOrder: parsedMax } : {}),
       }, actor).then(() => true), 'Product added to catalogue');
     }
     setSaving(false);
@@ -579,6 +595,18 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
                 onChange={e => setLowStockThreshold(e.target.value)}
                 placeholder={String(storeProfile.lowStockThreshold ?? 5)}
                 className="w-16 p-2 text-xs border border-slate-200 rounded-lg"
+              />
+            </label>
+            <label className="flex items-center gap-2 text-xs font-bold text-slate-700" title="The most a customer can order at a time. Leave empty for no limit. Staff can override it on an order; customer quotas replace it.">
+              <span>Max per order</span>
+              <input
+                type="number"
+                min={0}
+                value={maxPerOrder}
+                onChange={e => setMaxPerOrder(e.target.value)}
+                placeholder="No limit"
+                aria-label="Maximum quantity per order"
+                className="w-20 p-2 text-xs border border-slate-200 rounded-lg"
               />
             </label>
           </div>

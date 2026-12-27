@@ -14,12 +14,12 @@ const TABS: { id: BottomTab; label: string; icon: LucideIcon }[] = [
 
 /** Screens opened from inside a tab keep their parent tab highlighted. */
 const highlightedTabFor = (tab: AppTab): BottomTab | null => {
-  if (tab === 'tracking') return 'account';
+  if (tab === 'tracking' || tab === 'support') return 'account';
   return tab;
 };
 
 export const MobileTabBar: React.FC = () => {
-  const { activeTab, setActiveTab, cartCount, viewMode } = useApp();
+  const { activeTab, setActiveTab, cartCount, viewMode, support } = useApp();
   const highlighted = highlightedTabFor(activeTab);
 
   // Inside the desktop phone simulator the bar sticks to the bottom of the phone screen;
@@ -37,7 +37,8 @@ export const MobileTabBar: React.FC = () => {
         <div className="pointer-events-auto max-w-md mx-auto grid grid-cols-4 gap-1 p-1.5 rounded-[22px] bg-white/75 backdrop-blur-xl backdrop-saturate-150 border border-white/70 ring-1 ring-emerald-900/10 shadow-[0_10px_30px_-12px_rgba(6,78,59,0.45)]">
           {TABS.map(({ id, label, icon: Icon }) => {
             const isActive = highlighted === id;
-            const showBadge = id === 'cart' && cartCount > 0;
+            const badge = id === 'cart' ? cartCount : id === 'account' ? support.unread : 0;
+            const showBadge = badge > 0;
 
             return (
               <button
@@ -45,7 +46,7 @@ export const MobileTabBar: React.FC = () => {
                 type="button"
                 onClick={() => setActiveTab(id)}
                 aria-current={isActive ? 'page' : undefined}
-                aria-label={showBadge ? `${label}, ${cartCount} ${cartCount === 1 ? 'item' : 'items'}` : label}
+                aria-label={showBadge ? id === 'cart' ? `${label}, ${badge} ${badge === 1 ? 'item' : 'items'}` : `${label}, ${badge} unread ${badge === 1 ? 'conversation' : 'conversations'}` : label}
                 className={`relative flex flex-col items-center justify-center gap-1 h-14 min-w-[44px] rounded-2xl outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-emerald-600/60 ${
                   isActive ? 'text-emerald-800' : 'text-slate-500 hover:text-emerald-900'
                 }`}
@@ -68,14 +69,14 @@ export const MobileTabBar: React.FC = () => {
                   />
                   {showBadge && (
                     <motion.span
-                      key={cartCount}
+                      key={badge}
                       initial={{ scale: 0.6 }}
                       animate={{ scale: 1 }}
                       transition={{ type: 'spring', stiffness: 600, damping: 22 }}
                       aria-hidden="true"
                       className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-amber-400 text-emerald-950 text-[10px] font-extrabold leading-none tabular-nums flex items-center justify-center border-2 border-white shadow-sm"
                     >
-                      {cartCount > 99 ? '99+' : cartCount}
+                      {badge > 99 ? '99+' : badge}
                     </motion.span>
                   )}
                 </span>

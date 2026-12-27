@@ -125,6 +125,12 @@ const LEGACY_STATUS: Record<string, OrderStatus> = {
   rejected: 'cancelled',
 };
 
+/** Every stored status, current or old, except delivered: what staff may read while Sales Statistics is locked. */
+export const UNDELIVERED_STATUSES: string[] = [
+  'awaiting_transport_fee', 'awaiting_payment', 'payment_verification', 'payment_confirmed', 'processing',
+  'ready', 'out_for_delivery', 'cancelled', ...Object.keys(LEGACY_STATUS),
+];
+
 /** Brings an order document from Firestore into the current shape, whatever version wrote it. */
 export function normalizeOrder(raw: Record<string, unknown>, id: string): Order {
   const o = raw as unknown as Omit<Order, 'paymentStatus' | 'paymentMethod'> & { rejectionReason?: string; paymentStatus?: string; paymentMethod?: string };

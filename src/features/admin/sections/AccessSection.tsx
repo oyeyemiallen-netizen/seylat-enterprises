@@ -22,6 +22,7 @@ const PERMISSION_LABELS: Record<AdminPermission, string> = {
   inventory: 'Inventory: stock levels, movements, low-stock alerts',
   customers: 'Customers: view customer details',
   reports: 'Reports & analytics',
+  support: 'Customer care: read and answer customer messages',
 };
 
 /**
@@ -54,7 +55,7 @@ export const AccessSection: React.FC = () => {
         actions={<Btn tone="primary" onClick={() => setCreating(true)}><UserPlus className="w-4 h-4" /> Create account</Btn>}
       />
 
-      <div className="grid sm:grid-cols-3 gap-3">
+      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
         {STAFF_ROLES.map(r => (
           <div key={r.id} className="p-4 rounded-2xl bg-white/80 backdrop-blur border border-emerald-100 shadow-sm">
             <p className="text-sm font-extrabold text-emerald-950">{r.label}</p>
@@ -82,7 +83,7 @@ export const AccessSection: React.FC = () => {
           ) : admins.error ? (
             <p className="py-4 text-xs text-rose-700">{admins.error}</p>
           ) : staff.length === 0 ? (
-            <div className="py-2"><EmptyState icon={UserPlus} title="No staff accounts yet" text="Use “Create account” to invite a manager, sales or inventory staff member." /></div>
+            <div className="py-2"><EmptyState icon={UserPlus} title="No staff accounts yet" text="Use “Create account” to invite a manager, sales, inventory or customer care staff member." /></div>
           ) : staff.map(a => (
             <button key={a.id} onClick={() => setEditingId(a.id)} className={`w-full py-3 flex items-center gap-3 text-left hover:bg-slate-50 rounded-xl px-1 ${a.status === 'deactivated' ? 'opacity-60' : ''}`}>
               <Avatar name={a.name} />

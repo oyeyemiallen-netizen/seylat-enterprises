@@ -1,6 +1,6 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
-import { ShoppingBag, User, ShieldCheck } from 'lucide-react';
+import { ShoppingBag, User, ShieldCheck, Headset } from 'lucide-react';
 
 export const Header: React.FC = () => {
   const { 
@@ -15,7 +15,9 @@ export const Header: React.FC = () => {
     setIsAccountDrawerOpen,
     openAuth,
     navigateTo,
-    staffUser
+    staffUser,
+    support,
+    openSupport
   } = useApp();
 
   const activeDeliveriesCount = orders.filter(
@@ -75,6 +77,20 @@ export const Header: React.FC = () => {
 
         {/* Zone 3: Primary Action & Customer Account */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {!staffUser && (
+            <button
+              onClick={() => openSupport()}
+              aria-label={support.unread > 0 ? `Help and support, ${support.unread} unread` : 'Help and support'}
+              title="Help & Support"
+              className="relative min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-emerald-900 hover:bg-emerald-50"
+            >
+              <Headset className="w-5 h-5" />
+              {support.unread > 0 && (
+                <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-emerald-950 text-[9px] font-extrabold flex items-center justify-center border border-white tabular-nums">{support.unread}</span>
+              )}
+            </button>
+          )}
+
           {/* Customer Auth Button */}
           {currentUser ? (
             <button

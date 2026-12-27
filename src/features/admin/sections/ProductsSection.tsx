@@ -15,7 +15,7 @@ import { ProductImageQuickEdit } from './ProductImageQuickEdit';
 import { isPlaceholderImage } from '../../../services/productImages';
 
 export const ProductsSection: React.FC = () => {
-  const { allProducts, productsLoaded, storeProfile, actor, runAction, can, showToast, categories, categoryLabel } = useApp();
+  const { allProducts, mergedProducts, productsLoaded, storeProfile, actor, runAction, can, showToast, categories, categoryLabel } = useApp();
   const sym = storeProfile.currencySymbol;
   const canEdit = can('products');
   const [search, setSearch] = useState('');
@@ -145,7 +145,7 @@ export const ProductsSection: React.FC = () => {
   const addDemo = async () => {
     if (!actor) return;
     setImporting(true);
-    const result = await runAction(() => addDemoProducts(DEMO_PRODUCTS, allProducts, actor));
+    const result = await runAction(() => addDemoProducts(DEMO_PRODUCTS, [...allProducts, ...mergedProducts], actor));
     if (result) {
       const note = result.skipped.length ? ` (${result.skipped.length} skipped: already in the catalogue)` : '';
       showToast(`Added ${result.added} demo products${note}`);

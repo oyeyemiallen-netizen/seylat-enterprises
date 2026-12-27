@@ -132,6 +132,7 @@ export function buildOrderDocument(order: Order, kind: OrderDocumentKind, store:
     <div class="totals">
       <div><span>Product subtotal</span><span class="num">${m(order.subtotal)}</span></div>
       <div><span>Transportation cost</span><span class="num">${m(order.deliveryFee)}</span></div>
+      ${(order.charges ?? []).map(c => `<div><span>${esc(c.label)}</span><span class="num">${m(c.amount)}</span></div>`).join('')}
       ${order.tip > 0 ? `<div><span>Courier tip</span><span class="num">${m(order.tip)}</span></div>` : ''}
       ${productOff > 0 ? `<div><span>Product discounts</span><span class="num">-${m(productOff)}</span></div>` : ''}
       ${orderLines.map(l => `<div><span>${esc(orderLineLabel(l, sym))}</span><span class="num">-${m(l.amount)}</span></div>`).join('')}

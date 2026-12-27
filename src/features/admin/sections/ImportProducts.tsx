@@ -32,7 +32,7 @@ function rowsFromSheet(sheet: (string | number | null)[][]): ImportRow[] {
  * be added before writing, and never adds a product whose name is already in the catalogue.
  */
 export const ImportProducts: React.FC = () => {
-  const { allProducts, actor, runAction, storeProfile, showToast } = useApp();
+  const { allProducts, mergedProducts, actor, runAction, storeProfile, showToast } = useApp();
   const input = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState('');
   const [plan, setPlan] = useState<ImportPlan | null>(null);
@@ -49,7 +49,7 @@ export const ImportProducts: React.FC = () => {
     try {
       const rows = rowsFromSheet(await readSpreadsheet(file));
       if (rows.length === 0) throw new Error('No product rows were found in this file.');
-      setPlan(planImport(rows, allProducts));
+      setPlan(planImport(rows, [...allProducts, ...mergedProducts]));
     } catch (err) {
       setPlan(null);
       setError(err instanceof Error ? err.message : 'Could not read this file.');

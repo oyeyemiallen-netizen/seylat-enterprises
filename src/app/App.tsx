@@ -14,6 +14,7 @@ import { Storefront } from '../features/customer/Storefront';
 import { CategoriesView } from '../features/customer/CategoriesView';
 import { CartView } from '../features/customer/CartView';
 import { LiveTrackingView } from '../features/customer/LiveTrackingView';
+import { SupportView } from '../features/support/SupportView';
 import { AccountView } from '../features/auth/AccountView';
 import { AuthModal } from '../features/auth/AuthModal';
 
@@ -101,6 +102,7 @@ const MainAppContent: React.FC = () => {
             ) : null
           )}
           {activeTab === 'tracking' && <LiveTrackingView />}
+          {activeTab === 'support' && <SupportView />}
         </main>
 
         <AuthModal />

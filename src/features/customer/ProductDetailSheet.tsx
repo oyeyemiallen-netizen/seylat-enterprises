@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
-import { X, Clock, Plus, Minus, ShieldCheck, HeartHandshake } from 'lucide-react';
+import { X, Clock, Plus, Minus, ShieldCheck, HeartHandshake, MessageCircleQuestion } from 'lucide-react';
 import { QuantityInput } from '../../components/QuantityInput';
 import { ProductImage } from '../../components/ProductImage';
+import { productRef } from '../../services/support';
 import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 interface ProductDetailSheetProps {
@@ -12,7 +13,7 @@ interface ProductDetailSheetProps {
 }
 
 export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product, onClose }) => {
-  const { addToCart, storeProfile, categoryLabel, cart, showToast } = useApp();
+  const { addToCart, storeProfile, categoryLabel, cart, showToast, openSupport } = useApp();
   const [quantity, setQuantity] = useState(1);
   // What can still be added, given what is already in the cart.
   const inCart = cart.find(l => l.product.id === product.id)?.quantity ?? 0;
@@ -103,6 +104,14 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
                 Demo product: the price and stock shown are sample figures for testing, not actual SEYLAT prices.
               </p>
             )}
+
+            <button
+              type="button"
+              onClick={() => openSupport({ product: productRef(product) })}
+              className="mt-4 w-full min-h-[46px] rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-emerald-950 text-xs font-extrabold tracking-wide flex items-center justify-center gap-2"
+            >
+              <MessageCircleQuestion className="w-4 h-4 text-emerald-700" /> ASK ABOUT THIS PRODUCT
+            </button>
 
             {/* Quality Guarantees */}
             <div className="mt-5 grid grid-cols-2 gap-3 p-3.5 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-600">

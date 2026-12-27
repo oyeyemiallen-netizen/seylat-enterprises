@@ -13,6 +13,8 @@ import {
   ALL_ADMIN_PERMISSIONS,
   PaymentMethod,
   CustomerDiscount,
+  SupportOrderRef,
+  SupportProductRef,
 } from '../types';
 import { INITIAL_STORE_PROFILE } from '../data/initialData';
 import { DEFAULT_CATEGORIES, UNCATEGORIZED_LABEL } from '../data/categories';
@@ -21,7 +23,9 @@ import { collection, onSnapshot, doc, updateDoc, setDoc, query, where } from 'fi
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import * as authService from '../services/auth';
 import * as ops from '../services/operations';
-import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrder, nowIso, toTime } from '../utils/format';
+import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrder, nowIso, toTime, UNDELIVERED_STATUSES } from '../utils/format';
+import { StatsLock, useStatsLock } from './useStatsLock';
+import { Support, useSupport } from './useSupport';
 
 interface Toast {
   id: string;
@@ -32,13 +36,15 @@ interface Toast {
 /**
  * Screens of the customer app.
  * The bottom navigation shows 'shop' (Home), 'categories', 'account' (You) and 'cart'.
- * 'tracking' is reached from inside those screens.
+ * 'tracking' and 'support' are reached from inside those screens.
  */
-export type AppTab = 'shop' | 'categories' | 'account' | 'cart' | 'tracking';
+export type AppTab = 'shop' | 'categories' | 'account' | 'cart' | 'tracking' | 'support';
 
-const APP_TABS: AppTab[] = ['shop', 'categories', 'account', 'cart', 'tracking'];
+const APP_TABS: AppTab[] = ['shop', 'categories', 'account', 'cart', 'tracking', 'support'];
 
 type ToastType = 'success' | 'info' | 'alert';
+
+export interface SupportTarget { product?: SupportProductRef; order?: SupportOrderRef }
 
 interface AppContextType {
   // Routing between the customer app ('/') and the admin app ('/admin')
@@ -56,6 +62,14 @@ interface AppContextType {
   staffUser: UserProfile | null;
   isOwner: boolean;
   can: (area: AdminPermission) => boolean;
+  /** The Sales Statistics password lock. Delivered orders are not in `orders` for staff while it is locked. */
+  stats: StatsLock;
+  /** Customer care messages for this person: their own as a customer, all open ones as customer care staff. */
+  support: Support;
+  /** What Help & Support should open with, until that screen has picked it up. */
+  supportTarget: SupportTarget | null;
+  /** Opens Help & Support, optionally about a product or order. null clears a target already handled. */
+  openSupport: (target?: SupportTarget | null) => void;
   /** An actor record for audit fields. */
   actor: ops.Actor | null;
   /** The signed-in customer's own special discount (applied automatically to their orders), or null. */
@@ -94,6 +108,8 @@ interface AppContextType {
   // Catalogue
   /** Every product, including deactivated ones (staff screens). */
   allProducts: Product[];
+  /** Removed duplicates: shown nowhere, used only to stop them being added again. */
+  mergedProducts: Product[];
   /** Editable categories, in shop order (from the database, or the defaults until staff save any). */
   categories: Category[];
   /** True once categories have been saved to the database at least once. */
@@ -270,6 +286,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const actor = useMemo(() => (profile ? { uid: profile.id, name: profile.name } : null), [profile]);
 
+  const notifyLocked = useCallback((message: string) => showToast(message, 'info'), [showToast]);
+  const stats = useStatsLock(isStaff ? actor : null, isStaff && (can('payments') || can('reports')), notifyLocked);
+
+  const support = useSupport(profile?.id, currentUser ? 'customer' : staffUser && can('support') ? 'staff' : null, showToast);
+
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const openAuth = (mode: 'login' | 'register' = 'login') => {
@@ -296,6 +317,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const logout = async () => {
+    await stats.lock();
     await authService.signOutEverywhere();
     setActiveOrderId(null);
     showToast('You have been signed out', 'info');
@@ -331,13 +353,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // Catalogue (one shared collection: the admin edits exactly what customers see)
   // -------------------------------------------------------------
-  const [allProducts, setAllProducts] = useState<Product[]>([]);
+  const [productRecords, setProductRecords] = useState<Product[]>([]);
+  // Removed duplicates are kept in the database only so old orders and imports still recognise them.
+  const allProducts = useMemo(() => productRecords.filter(p => !p.mergedInto), [productRecords]);
+  const mergedProducts = useMemo(() => productRecords.filter(p => p.mergedInto), [productRecords]);
   const [productsLoaded, setProductsLoaded] = useState(false);
 
   useEffect(() => onSnapshot(
     collection(db, 'products'),
     snapshot => {
-      setAllProducts(snapshot.docs.map(d => ({ ...(d.data() as Product), id: d.id })));
+      setProductRecords(snapshot.docs.map(d => ({ ...(d.data() as Product), id: d.id })));
       setProductsLoaded(true);
     },
     err => {
@@ -363,7 +388,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (id: string) => categories.find(c => c.id === id)?.label ?? (id === UNCATEGORIZED || !id ? UNCATEGORIZED_LABEL : id),
     [categories]
   );
-  const productById = useMemo(() => new Map(allProducts.map(p => [p.id, p])), [allProducts]);
+  const productById = useMemo(() => new Map(productRecords.map(p => [p.id, p])), [productRecords]);
 
   // -------------------------------------------------------------
   // Cart: saved on the device, always priced from the live catalogue
@@ -446,7 +471,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // Orders: customers read their own; staff with order access read all
   // -------------------------------------------------------------
-  const [orders, setOrders] = useState<Order[]>([]);
+  // Delivered orders are what every sales figure is worked out from. Staff load them only while Sales
+  // Statistics is unlocked, and the database refuses them otherwise.
+  const [baseOrders, setOrders] = useState<Order[]>([]);
+  const [deliveredOrders, setDeliveredOrders] = useState<Order[]>([]);
   const [ordersLoaded, setOrdersLoaded] = useState(false);
   const [activeOrderId, setActiveOrderIdState] = useState<string | null>(() => localStorage.getItem(STORAGE_KEYS.ACTIVE_ORDER));
   const setActiveOrderId = (id: string | null) => {
@@ -461,6 +489,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const staffSeesAllOrders = isStaff && (can('orders') || can('payments') || can('discounts') || can('reports') || can('customers'));
   const profileId = profile?.id;
+
+  useEffect(() => {
+    setDeliveredOrders([]);
+    if (!staffSeesAllOrders || !stats.unlocked) return;
+    return onSnapshot(
+      query(collection(db, 'orders'), where('status', '==', 'delivered')),
+      snap => setDeliveredOrders(snap.docs.map(d => normalizeOrder(d.data(), d.id))),
+      err => {
+        console.error('Delivered orders listener', err);
+        showToast('The sales figures could not be loaded, so Sales Statistics was locked.', 'alert');
+        void stats.lock();
+      }
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profileId, staffSeesAllOrders, stats.unlocked]);
+
+  const orders = useMemo(() => {
+    if (!deliveredOrders.length) return baseOrders;
+    // An order being marked delivered can be in both lists for a moment; the delivered copy is newer.
+    const delivered = new Set(deliveredOrders.map(o => o.id));
+    return [...deliveredOrders, ...baseOrders.filter(o => !delivered.has(o.id))].sort((a, b) => toTime(b.createdAt) - toTime(a.createdAt));
+  }, [baseOrders, deliveredOrders]);
 
   // A customer's own account discount (only they and discount staff can read it).
   const [myDiscount, setMyDiscount] = useState<CustomerDiscount | null>(null);
@@ -486,7 +536,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
     const source = staffSeesAllOrders
-      ? collection(db, 'orders')
+      ? query(collection(db, 'orders'), where('status', 'in', UNDELIVERED_STATUSES))
       : query(collection(db, 'orders'), where('customerId', '==', profileId));
     return onSnapshot(
       source,
@@ -653,6 +703,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
 
+  const [supportTarget, setSupportTarget] = useState<SupportTarget | null>(null);
+  const openSupport = useCallback((target?: SupportTarget | null) => {
+    setSupportTarget(target ?? null);
+    if (target === null) return;
+    setSelectedProduct(null);
+    setActiveTab('support');
+  }, []);
+
   // -------------------------------------------------------------
   // Device frame (desktop preview of the phone app)
   // -------------------------------------------------------------
@@ -735,6 +793,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isOwner,
         can,
         actor,
+        stats,
+        support,
+        supportTarget,
+        openSupport,
         myDiscount,
         signIn,
         registerCustomer,
@@ -761,6 +823,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         storeProfile,
         updateStoreProfile,
         allProducts,
+        mergedProducts,
         categories,
         categoriesSaved: savedCategories !== null,
         categoryLabel,

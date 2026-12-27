@@ -47,8 +47,17 @@ export interface Product {
   isDemo?: boolean;
   /** No confirmed selling price yet. Hidden from customers until staff set a price. */
   needsPrice?: boolean;
+  /** Most a customer may order in one order (the normal purchasing limit). Missing means no limit. Staff can override it on an order. */
+  maxPerOrder?: number;
   /** Where the product came from, e.g. "qb-pos-import" for the QuickBooks POS spreadsheet. */
   source?: string;
+  /**
+   * Set on a duplicate that was removed: the id of the product that was kept. The record stays in the
+   * database, out of the shop and every admin list, so orders that used it keep working, the removal can
+   * be undone, and importing the same spreadsheet again does not bring the duplicate back.
+   */
+  mergedInto?: string;
+  mergedAt?: string;
 }
 
 export interface CartItem {
@@ -56,6 +65,17 @@ export interface CartItem {
   product: Product;
   quantity: number;
   specialInstructions?: string;
+  /** Catalogue SP when staff set a special negotiated price on this line (product.price then holds the agreed price). */
+  listPrice?: number;
+  /** Why staff let this line go over the normal purchasing limit (quota or max per order). */
+  overrideNote?: string;
+}
+
+/** An extra charge staff add to an order (e.g. loading, packaging), on top of products and transport. */
+export interface OrderCharge {
+  id: string;
+  label: string;
+  amount: number;
 }
 
 /** The order lifecycle shown to customers and managed by admins. */
@@ -106,19 +126,20 @@ export type UserRole = 'customer' | 'admin' | 'owner';
 export type AccountStatus = 'active' | 'deactivated';
 
 /** Areas of the admin dashboard an owner can grant to an admin. */
-export type AdminPermission = 'orders' | 'payments' | 'discounts' | 'products' | 'inventory' | 'customers' | 'reports';
-export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = ['orders', 'payments', 'discounts', 'products', 'inventory', 'customers', 'reports'];
+export type AdminPermission = 'orders' | 'payments' | 'discounts' | 'products' | 'inventory' | 'customers' | 'reports' | 'support';
+export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = ['orders', 'payments', 'discounts', 'products', 'inventory', 'customers', 'reports', 'support'];
 
 /**
  * Job roles for staff (stored as role 'admin' plus staffRole). Each role is a preset of permissions;
  * the owner can still tick or untick individual areas, which makes the role "custom".
  */
-export type StaffRole = 'manager' | 'sales' | 'inventory' | 'custom';
+export type StaffRole = 'manager' | 'sales' | 'inventory' | 'support' | 'custom';
 
 export const STAFF_ROLES: { id: Exclude<StaffRole, 'custom'>; label: string; summary: string; permissions: AdminPermission[] }[] = [
   { id: 'manager', label: 'Admin / Manager', summary: 'Orders, payment confirmation, discounts, products and prices, inventory, customers and reports.', permissions: ['orders', 'payments', 'discounts', 'products', 'inventory', 'customers', 'reports'] },
   { id: 'sales', label: 'Sales staff', summary: 'Views and processes customer orders and sees the customer details needed for them.', permissions: ['orders', 'customers'] },
   { id: 'inventory', label: 'Inventory staff', summary: 'Updates stock, records stock movements and sees low-stock alerts.', permissions: ['inventory'] },
+  { id: 'support', label: 'Customer care staff', summary: 'Reads and answers customer messages. No orders, sales figures, payments or stock control.', permissions: ['support'] },
 ];
 
 export const staffRoleLabel = (p: Pick<UserProfile, 'role' | 'staffRole'>) =>
@@ -126,9 +147,12 @@ export const staffRoleLabel = (p: Pick<UserProfile, 'role' | 'staffRole'>) =>
   : p.role === 'customer' ? 'Customer'
   : STAFF_ROLES.find(r => r.id === p.staffRole)?.label ?? 'Admin (custom access)';
 
-/** Matches a set of permissions to a preset role, or "custom". */
-export const roleForPermissions = (perms: AdminPermission[]): StaffRole =>
-  STAFF_ROLES.find(r => r.permissions.length === perms.length && r.permissions.every(p => perms.includes(p)))?.id ?? 'custom';
+/** Matches a set of permissions to a preset role, or "custom". Answering customer messages can be added to any role. */
+export const roleForPermissions = (perms: AdminPermission[]): StaffRole => {
+  const job = perms.filter(p => p !== 'support');
+  const wanted = job.length ? job : perms;
+  return STAFF_ROLES.find(r => r.permissions.length === wanted.length && r.permissions.every(p => wanted.includes(p)))?.id ?? 'custom';
+};
 
 /** One staff sign-in, at loginActivity/{id}. Append-only; only the owner can read it. */
 export interface LoginActivity {
@@ -202,6 +226,19 @@ export interface Order {
   /** Total discount on the products, in naira. Only staff with the discounts permission set it (or the customer's own account discount, applied automatically). */
   discount: number;
   total: number;
+  /** Sum of the extra charges below (0 or missing when none). Part of the total. */
+  extraCharges?: number;
+  charges?: OrderCharge[];
+  /** 'admin' when staff created the order on the customer's behalf. Missing means the customer placed it in the app. */
+  source?: 'app' | 'admin';
+  createdByStaff?: { uid: string; name: string };
+  /** The order is for someone without an account (customerId starts with "guest-"). */
+  guestCustomer?: boolean;
+  /** Times staff edited the order's contents, and the last edit. Every edit is kept in orderEdits. */
+  editCount?: number;
+  lastEditAt?: string;
+  lastEditBy?: string;
+  lastEditByName?: string;
   /** How the discount is made up. Missing or empty when there is no discount. */
   discountLines?: DiscountLine[];
   discountUpdatedAt?: string;
@@ -243,6 +280,59 @@ export interface Order {
   cancelledAt?: string;
   cancellationReason?: string;
   cancelledBy?: string;
+}
+
+/** The parts of an order an edit can change, as stored in an order edit record. */
+export interface OrderSnapshot {
+  items: { productId: string; name: string; quantity: number; price: number; listPrice?: number; unit?: string }[];
+  subtotal: number;
+  deliveryFee: number;
+  extraCharges: number;
+  charges: OrderCharge[];
+  discount: number;
+  total: number;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  address: string;
+}
+
+/** Permanent record of staff creating or editing an order, at orderEdits/{id}. Append-only. */
+export interface OrderEditRecord {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  kind: 'created' | 'edited';
+  reason: string;
+  before?: OrderSnapshot;
+  after: OrderSnapshot;
+  /** Stock moved by the edit: negative took units out of inventory, positive put them back. */
+  stockChanges: { productId: string; productName: string; delta: number }[];
+  /** Normal limits staff overrode, in words. */
+  overrides: string[];
+  /** Money already confirmed when the edit was made, and the balance or refund it left. */
+  amountReceived: number;
+  balanceDue: number;
+  refundDue: number;
+  by: string;
+  byName: string;
+  at: string;
+}
+
+/**
+ * A customer's special arrangement, at customerAgreements/{customerId}: negotiated prices used when staff
+ * build or edit their orders, and quantity limits (quotas) that replace the normal max per order.
+ */
+export interface CustomerAgreement {
+  customerId: string;
+  customerName: string;
+  specialPrices: { productId: string; productName: string; price: number }[];
+  limits: { productId: string; productName: string; maxQty: number }[];
+  note?: string;
+  updatedAt: string;
+  updatedBy: string;
+  updatedByName: string;
 }
 
 export type DiscountType = 'percent' | 'fixed';
@@ -426,4 +516,54 @@ export interface StoreProfile {
   /** Owner opt-in for the daily business summary email. */
   dailySummaryEmail?: boolean;
   updatedAt?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Customer care messaging
+// ---------------------------------------------------------------------------
+export type SupportSide = 'customer' | 'staff';
+export type SupportTopic = 'product' | 'order' | 'payment' | 'delivery' | 'complaint' | 'suggestion' | 'other';
+
+/** The product a message is about, as it was when attached. */
+export interface SupportProductRef { id: string; name: string; imageUrl: string }
+export interface SupportOrderRef { id: string; orderNumber: string }
+
+/** conversations/{id}. Times are milliseconds in the app and server timestamps in the database. */
+export interface Conversation {
+  id: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail: string;
+  topic: SupportTopic;
+  /** The latest product or order attached. */
+  product?: SupportProductRef;
+  order?: SupportOrderRef;
+  status: 'open' | 'resolved';
+  createdAt: number;
+  lastAt: number;
+  lastText: string;
+  lastFrom: SupportSide;
+  lastMessageId: string;
+  lastCustomerAt?: number;
+  lastStaffAt?: number;
+  customerUnread: number;
+  staffUnread: number;
+  customerDeliveredAt?: number;
+  customerReadAt?: number;
+  staffDeliveredAt?: number;
+  staffReadAt?: number;
+}
+
+/** conversations/{id}/messages/{id}. Never changed or removed once sent. */
+export interface SupportMessage {
+  id: string;
+  from: SupportSide;
+  senderName: string;
+  text: string;
+  at: number;
+  product?: SupportProductRef;
+  order?: SupportOrderRef;
+  /** Not yet confirmed by the server. */
+  pending: boolean;
 }

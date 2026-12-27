@@ -5,15 +5,18 @@ import { formatDateTime, formatMoney, isOrderOpen, PAYMENT_STATUS_LABELS } from 
 import { Card, SectionHeader, StatCard, StatusBadge, EmptyState } from './ui';
 import { bestSellers, dailySeries, lowStockOf, outOfStockOf, salesSummary } from './metrics';
 import { useCustomers } from './useAdminData';
+import { StatsLockScreen } from './StatsLock';
 import type { AdminSection } from '../AdminDashboard';
 
 export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrder: (id: string) => void }> = ({ go, openOrder }) => {
-  const { orders, allProducts, storeProfile, can, ordersLoaded, staffUser } = useApp();
+  const { orders, allProducts, storeProfile, can, ordersLoaded, staffUser, stats } = useApp();
   const customers = useCustomers(can('customers'));
   const sym = storeProfile.currencySymbol;
   const threshold = storeProfile.lowStockThreshold ?? 5;
 
   const canOrders = can('orders') || can('reports') || can('customers');
+  // Sales figures: only while Sales Statistics is unlocked. Until then delivered orders are not even loaded.
+  const showSales = canOrders && stats.unlocked;
   const sales = useMemo(() => salesSummary(orders), [orders]);
   const series = useMemo(() => dailySeries(orders, 14), [orders]);
   const top = useMemo(() => bestSellers(orders), [orders]);
@@ -39,18 +42,20 @@ export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrde
         {can('customers') && <StatCard label="Customers" value={customers.loading ? '…' : customers.data.length} icon={Users} tone="sky" onClick={() => go('customers')} />}
         {canOrders && (
           <>
-            <StatCard label="Total orders" value={orders.length} icon={ShoppingBag} tone="slate" onClick={() => go('all-orders')} />
+            <StatCard label="Total orders" value={showSales ? orders.length : 'Locked'} icon={ShoppingBag} tone="slate" onClick={() => go('all-orders')} />
             <StatCard label="New orders" value={pending.length} icon={Clock} tone="amber" onClick={() => go('pending-orders')} />
             <StatCard label="Active" value={active.length} icon={Truck} tone="sky" onClick={() => go('active-orders')} />
-            <StatCard label="Delivered" value={delivered.length} icon={CheckCircle2} onClick={() => go('delivered-orders')} />
+            <StatCard label="Delivered" value={showSales ? delivered.length : 'Locked'} icon={CheckCircle2} onClick={() => go('delivered-orders')} />
           </>
         )}
         <StatCard label="Out of stock" value={out.length} icon={PackageX} tone="rose" onClick={can('inventory') ? () => go('inventory') : undefined} />
         <StatCard label="Low stock" value={low.length} icon={AlertTriangle} tone="amber" onClick={can('inventory') ? () => go('inventory') : undefined} />
-        {canOrders && <StatCard label="Total sales" value={formatMoney(sales.all.total, sym)} icon={Wallet} />}
+        {canOrders && <StatCard label="Total sales" value={showSales ? formatMoney(sales.all.total, sym) : 'Locked'} icon={Wallet} />}
       </div>
 
-      {canOrders && (
+      {canOrders && !showSales && <StatsLockScreen note="Total, daily, weekly and monthly sales, best sellers and received payments." />}
+
+      {showSales && (
         <div className="grid sm:grid-cols-3 gap-3">
           {([
             ['Today', sales.today],
@@ -66,8 +71,8 @@ export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrde
         </div>
       )}
 
-      <div className="grid lg:grid-cols-3 gap-4">
-        {canOrders && (
+      <div className={showSales ? 'grid lg:grid-cols-3 gap-4' : 'hidden'}>
+        {showSales && (
           <Card title="Sales, last 14 days" icon={TrendingUp} className="lg:col-span-2">
             <div className="flex items-end gap-1.5 h-40" role="img" aria-label="Daily delivered sales for the last 14 days">
               {series.map(d => (
@@ -85,7 +90,7 @@ export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrde
           </Card>
         )}
 
-        {canOrders && (
+        {showSales && (
           <Card title="Best sellers" icon={TrendingUp}>
             {top.length === 0 ? (
               <p className="text-xs text-slate-500">No confirmed orders yet.</p>
@@ -145,7 +150,7 @@ export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrde
         </Card>
       </div>
 
-      {canOrders && (
+      {showSales && (
         <Card title="Recent payments" icon={Receipt}>
           {recentPayments.length === 0 ? (
             <p className="text-xs text-slate-500">No payments confirmed yet. Staff confirm payments by hand in Payments.</p>

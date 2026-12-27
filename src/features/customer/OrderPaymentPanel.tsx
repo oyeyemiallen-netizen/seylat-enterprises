@@ -73,7 +73,7 @@ export const OrderPaymentPanel: React.FC<{ order: Order }> = ({ order }) => {
             <p className="font-bold tabular-nums">{formatMoney(order.subtotal - order.discount, sym)}</p>
             {order.discount > 0 && <p className="text-[10px] text-emerald-700 tabular-nums"><span className="line-through text-slate-400">{formatMoney(order.subtotal, sym)}</span> −{formatMoney(order.discount, sym)}</p>}
           </div>
-          <div className="p-2 rounded-xl bg-slate-50"><p className="text-[10px] text-slate-500">Transport</p><p className="font-bold tabular-nums">{formatMoney(order.deliveryFee, sym)}</p></div>
+          <div className="p-2 rounded-xl bg-slate-50"><p className="text-[10px] text-slate-500">Transport{order.extraCharges ? ' & charges' : ''}</p><p className="font-bold tabular-nums">{formatMoney(order.deliveryFee + (order.extraCharges ?? 0), sym)}</p></div>
           <div className="p-2 rounded-xl bg-emerald-50"><p className="text-[10px] text-emerald-800">{balance > 0 ? 'To pay' : 'Paid'}</p><p className="font-extrabold tabular-nums text-emerald-950">{formatMoney(balance > 0 ? balance : received, sym)}</p></div>
         </div>
       )}

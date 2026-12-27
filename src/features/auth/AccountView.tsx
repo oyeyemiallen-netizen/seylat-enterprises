@@ -19,6 +19,7 @@ import {
   LayoutDashboard,
   Lock,
   Repeat,
+  Headset,
 } from 'lucide-react';
 import { OrderHistoryView } from '../customer/OrderHistoryView';
 import { TextField, PasswordField, FormMessage, passwordProblem } from '../../components/FormFields';
@@ -48,6 +49,7 @@ export const AccountView: React.FC = () => {
     navigateTo,
     showToast,
     storeProfile,
+    openSupport,
   } = useApp();
 
   const [section, setSection] = useState<Section>('profile');
@@ -111,6 +113,9 @@ export const AccountView: React.FC = () => {
               className="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-sm rounded-xl transition-all"
             >
               Create Account
+            </button>
+            <button onClick={() => openSupport()} className="w-full min-h-[44px] text-emerald-800 font-bold text-sm flex items-center justify-center gap-1.5">
+              <Headset className="w-4 h-4" /> Help &amp; Support
             </button>
           </div>
         </div>
@@ -212,7 +217,7 @@ export const AccountView: React.FC = () => {
 };
 
 const ProfileSection: React.FC<{ onOpen: (s: Section) => void; activeDeliveries: number; onTrack: () => void }> = ({ onOpen, activeDeliveries, onTrack }) => {
-    const { currentUser, updateCustomerProfile, requestSignOut } = useApp();
+    const { currentUser, updateCustomerProfile, requestSignOut, support, openSupport } = useApp();
     const [editing, setEditing] = useState(false);
     const [name, setName] = useState(currentUser!.name);
     const [phone, setPhone] = useState(currentUser!.phone);
@@ -267,6 +272,7 @@ const ProfileSection: React.FC<{ onOpen: (s: Section) => void; activeDeliveries:
             <MenuButton icon={Bike} label={`Track live delivery (${activeDeliveries})`} onClick={onTrack} highlight />
           )}
           <MenuButton icon={Package} label="My orders" onClick={() => onOpen('orders')} />
+          <MenuButton icon={Headset} label={support.unread > 0 ? `Help & Support (${support.unread} new)` : 'Help & Support'} onClick={() => openSupport()} highlight={support.unread > 0} />
           <MenuButton icon={MapPin} label="Delivery addresses" onClick={() => onOpen('addresses')} />
           <MenuButton icon={Settings} label="Settings & password" onClick={() => onOpen('settings')} />
           <div className="grid grid-cols-2 gap-2 pt-1">
