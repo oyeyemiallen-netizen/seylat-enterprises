@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { X, Mail, Lock, User, Phone, MapPin, Sparkles, ArrowRight, Loader2, KeyRound, Building2 } from 'lucide-react';
+import { X, Mail, Lock, User, Phone, MapPin, ArrowRight, Loader2, KeyRound, Building2 } from 'lucide-react';
 import { TextField, PasswordField, FormMessage, passwordProblem } from '../../components/FormFields';
 import { describeFirebaseError } from '../../services/firebase';
 import { isLikelyEmail, normalizePhone } from '../../utils/format';
@@ -152,7 +152,6 @@ export const AuthModal: React.FC = () => {
         <div className="p-4 sm:p-5 bg-gradient-to-r from-emerald-900 to-emerald-950 text-white flex items-center justify-between">
           <div>
             <div className="flex items-center gap-1.5 text-xs text-emerald-300 font-semibold mb-0.5">
-              <Sparkles className="w-3.5 h-3.5" />
               <span>{storeProfile.name}</span>
             </div>
             <h2 id="auth-title" className="text-lg font-bold font-display">{title}</h2>
@@ -241,7 +240,7 @@ export const AuthModal: React.FC = () => {
                 placeholder="0803 123 4567"
                 required
                 error={fieldErrors.phone}
-                hint="You can log in with this number."
+                hint={regEmail.trim() ? "We call this number about your delivery." : "You log in with this number."}
               />
               <TextField
                 label="Email address"
@@ -252,6 +251,7 @@ export const AuthModal: React.FC = () => {
                 autoComplete="email"
                 placeholder="Optional, needed to reset your password by email"
                 error={fieldErrors.email}
+                hint={regEmail.trim() ? "You log in with this email." : undefined}
               />
               <TextField label="Delivery address" icon={MapPin} value={regStreet} onChange={e => setRegStreet(e.target.value)} autoComplete="street-address" placeholder="House number and street" required error={fieldErrors.street} />
               <div className="grid grid-cols-2 gap-3">

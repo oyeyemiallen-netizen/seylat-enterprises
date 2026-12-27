@@ -16,7 +16,7 @@ export type OrderStatus =
 export type PaymentMethod = 'cash_on_delivery' | 'pos_on_delivery' | 'bank_transfer';
 export type PaymentStatus = 'pending' | 'submitted' | 'verifying' | 'partial' | 'paid' | 'rejected' | 'refunded';
 export type UserRole = 'customer' | 'admin' | 'owner';
-export type AdminPermission = 'orders' | 'payments' | 'discounts' | 'products' | 'inventory' | 'customers' | 'reports';
+export type AdminPermission = 'orders' | 'payments' | 'discounts' | 'products' | 'inventory' | 'customers' | 'reports' | 'support' | 'announcements';
 
 export interface Product {
   id: string;

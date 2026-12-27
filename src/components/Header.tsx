@@ -1,6 +1,21 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
-import { ShoppingBag, User, ShieldCheck, Headset } from 'lucide-react';
+import { ShoppingBag, User, ShieldCheck, Headset, Bell, Megaphone, LucideIcon } from 'lucide-react';
+
+const IconButton: React.FC<{ icon: LucideIcon; label: string; unread: number; onClick: () => void; active?: boolean }> = ({ icon: Icon, label, unread, onClick, active }) => (
+  <button
+    onClick={onClick}
+    aria-label={unread > 0 ? `${label}, ${unread} unread` : label}
+    aria-current={active ? 'page' : undefined}
+    title={label}
+    className={`relative min-h-[40px] min-w-[36px] flex items-center justify-center rounded-xl text-emerald-900 hover:bg-emerald-50 ${active ? 'bg-emerald-50' : ''}`}
+  >
+    <Icon className="w-5 h-5" />
+    {unread > 0 && (
+      <span aria-hidden="true" className="absolute top-0 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-emerald-950 text-[9px] font-extrabold flex items-center justify-center border border-white tabular-nums">{unread > 99 ? '99+' : unread}</span>
+    )}
+  </button>
+);
 
 export const Header: React.FC = () => {
   const { 
@@ -17,8 +32,12 @@ export const Header: React.FC = () => {
     navigateTo,
     staffUser,
     support,
-    openSupport
+    openSupport,
+    inbox,
+    viewMode
   } = useApp();
+  // On a phone the profile and cart are also in the bottom bar, so the top bar leaves room for the inboxes.
+  const phone = viewMode === 'mobile-frame';
 
   const activeDeliveriesCount = orders.filter(
     o => o.status !== 'delivered' && o.status !== 'cancelled'
@@ -76,26 +95,20 @@ export const Header: React.FC = () => {
         </nav>
 
         {/* Zone 3: Primary Action & Customer Account */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          {!staffUser && (
-            <button
-              onClick={() => openSupport()}
-              aria-label={support.unread > 0 ? `Help and support, ${support.unread} unread` : 'Help and support'}
-              title="Help & Support"
-              className="relative min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl text-emerald-900 hover:bg-emerald-50"
-            >
-              <Headset className="w-5 h-5" />
-              {support.unread > 0 && (
-                <span aria-hidden="true" className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-400 text-emerald-950 text-[9px] font-extrabold flex items-center justify-center border border-white tabular-nums">{support.unread}</span>
-              )}
-            </button>
+        <div className={`flex items-center shrink-0 ${phone ? 'gap-1' : 'gap-1 sm:gap-3'}`}>
+          {currentUser && (
+            <>
+              <IconButton icon={Megaphone} label="Announcements" unread={inbox.unreadAnnouncements} active={activeTab === 'announcements'} onClick={() => setActiveTab('announcements')} />
+              <IconButton icon={Bell} label="Notifications" unread={inbox.unreadNotifications} active={activeTab === 'notifications'} onClick={() => setActiveTab('notifications')} />
+            </>
           )}
+          {!staffUser && <IconButton icon={Headset} label="Help and support" unread={support.unread} active={activeTab === 'support'} onClick={() => openSupport()} />}
 
           {/* Customer Auth Button */}
           {currentUser ? (
             <button
               onClick={() => setIsAccountDrawerOpen(true)}
-              className="flex items-center gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 transition-colors text-xs font-bold text-emerald-950"
+              className={`${phone ? 'hidden' : 'hidden md:flex'} items-center gap-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/70 transition-colors text-xs font-bold text-emerald-950`}
               aria-label="Open Customer Account"
             >
               <div className="w-6 h-6 rounded-full overflow-hidden bg-emerald-700 text-white flex items-center justify-center text-[10px] shrink-0 font-bold">
@@ -136,7 +149,7 @@ export const Header: React.FC = () => {
             <span className="hidden xs:inline">Cart</span>
             {cartCount > 0 && (
               <span className="ml-0.5 sm:ml-1 pl-1.5 sm:pl-2 border-l border-emerald-600 tabular-nums">
-                {cartCount} · {storeProfile.currencySymbol || '₦'}{cartSubtotal.toLocaleString()}
+                {cartCount}{!phone && <span className="hidden md:inline"> · {storeProfile.currencySymbol || '₦'}{cartSubtotal.toLocaleString()}</span>}
               </span>
             )}
           </button>

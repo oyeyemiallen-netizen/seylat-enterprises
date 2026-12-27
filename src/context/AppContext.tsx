@@ -28,6 +28,9 @@ import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrd
 import { cannotDivideText, itemCount, lineValue, minUnits, mostUnits, portionForUnits, quantityLabel, unitsLabel, unitsOf, withUnits } from '../utils/purchaseOptions';
 import { StatsLock, useStatsLock } from './useStatsLock';
 import { Support, useSupport } from './useSupport';
+import { Inbox, useInbox } from './useInbox';
+import { setNoticeFailureHandler } from '../services/inbox';
+import { resumeAlerts } from '../services/push';
 
 interface Toast {
   id: string;
@@ -38,11 +41,11 @@ interface Toast {
 /**
  * Screens of the customer app.
  * The bottom navigation shows 'shop' (Home), 'categories', 'account' (You) and 'cart'.
- * 'tracking' and 'support' are reached from inside those screens.
+ * 'tracking', 'support', 'announcements' and 'notifications' are reached from inside those screens or the top bar.
  */
-export type AppTab = 'shop' | 'categories' | 'account' | 'cart' | 'tracking' | 'support';
+export type AppTab = 'shop' | 'categories' | 'account' | 'cart' | 'tracking' | 'support' | 'announcements' | 'notifications';
 
-const APP_TABS: AppTab[] = ['shop', 'categories', 'account', 'cart', 'tracking', 'support'];
+const APP_TABS: AppTab[] = ['shop', 'categories', 'account', 'cart', 'tracking', 'support', 'announcements', 'notifications'];
 
 type ToastType = 'success' | 'info' | 'alert';
 
@@ -68,6 +71,8 @@ interface AppContextType {
   stats: StatsLock;
   /** Customer care messages for this person: their own as a customer, all open ones as customer care staff. */
   support: Support;
+  /** The customer's announcements and notifications. */
+  inbox: Inbox;
   /** What Help & Support should open with, until that screen has picked it up. */
   supportTarget: SupportTarget | null;
   /** Opens Help & Support, optionally about a product or order. null clears a target already handled. */
@@ -125,6 +130,8 @@ interface AppContextType {
   cart: CartItem[];
   cartCount: number;
   cartSubtotal: number;
+  /** Products whose price changed since they were added, with the price at that time. */
+  cartOldPrices: Map<string, number>;
   /** Adds a number of full units, halves or quarters. Returns false when nothing could be added. */
   /** Quantities are exact amounts in full units: 0.5 is half a carton. */
   addToCart: (product: Product, units?: number, instructions?: string) => boolean;
@@ -142,7 +149,8 @@ interface AppContextType {
   activeOrderId: string | null;
   setActiveOrderId: (id: string | null) => void;
   activeOrder: Order | undefined;
-  placeOrder: (address: DeliveryAddress, paymentMethod: PaymentMethod, tip: number) => Promise<Order | null>;
+  /** `expectedTotal` is what the customer saw at checkout; the order is refused if it comes out different. */
+  placeOrder: (address: DeliveryAddress, paymentMethod: PaymentMethod, expectedTotal: number) => Promise<Order | null>;
 
   // Customer UI navigation
   activeTab: AppTab;
@@ -188,6 +196,12 @@ const isAdminPath = () => {
   if (typeof window === 'undefined') return false;
   const { pathname, hash } = window.location;
   return pathname.startsWith('/admin') || hash.startsWith('#/admin') || hash === '#admin';
+};
+
+/** The screen named in an alert's link, if it is one an alert may open. */
+const alertScreen = (search: string): AppTab | null => {
+  const open = new URLSearchParams(search).get('open');
+  return open === 'announcements' || open === 'notifications' || open === 'support' ? open : null;
 };
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -296,6 +310,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const support = useSupport(profile?.id, currentUser ? 'customer' : staffUser && can('support') ? 'staff' : null, showToast);
 
+  const inbox = useInbox(currentUser, showToast);
+
+  // Alerts on this device come back for people who turned them on here.
+  const alertSide = currentUser ? 'customer' : staffUser ? 'staff' : null;
+  const alertUid = profile?.id;
+  useEffect(() => {
+    if (alertUid && alertSide) void resumeAlerts(alertUid, alertSide);
+  }, [alertUid, alertSide]);
+
+  useEffect(() => {
+    if (!isStaff) return;
+    setNoticeFailureHandler(order => showToast(`Order ${order.orderNumber} was saved, but the customer's notification could not be sent. Please tell them yourself.`, 'alert'));
+    return () => setNoticeFailureHandler(null);
+  }, [isStaff, showToast]);
+
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const openAuth = (mode: 'login' | 'register' = 'login') => {
@@ -398,9 +427,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // -------------------------------------------------------------
   // Cart: saved on the device, always priced from the live catalogue
   // -------------------------------------------------------------
-  const [cartLines, setCartLines] = useState<CartItem[]>(() => {
+  const readSavedCart = (saved: string | null): CartItem[] => {
     try {
-      const saved = localStorage.getItem(STORAGE_KEYS.CART);
       // One line per product: carts saved with separate full, half and quarter lines are joined.
       const lines = new Map<string, CartItem>();
       for (const line of saved ? (JSON.parse(saved) as CartItem[]) : []) {
@@ -408,6 +436,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lines.set(line.product.id, same ? { ...same, quantity: same.quantity + line.quantity } : line);
       }
       return [...lines.values()];
+    } catch {
+      return [];
+    }
+  };
+  const [cartLines, setCartLines] = useState<CartItem[]>(() => {
+    try {
+      return readSavedCart(localStorage.getItem(STORAGE_KEYS.CART));
     } catch {
       return [];
     }
@@ -421,12 +456,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [cartLines]);
 
+  // Two open tabs share one cart, so neither saves an old copy over the other's changes.
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEYS.CART) setCartLines(readSavedCart(e.newValue));
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
+
   // A price or stock change in the catalogue shows up in the cart straight away.
   const cart = useMemo(
     () => cartLines.map(line => {
       const product = productById.get(line.product.id) ?? line.product;
       return { ...withUnits(line, product, line.quantity), product };
     }),
+    [cartLines, productById]
+  );
+  const cartOldPrices = useMemo(
+    () => new Map(cartLines.filter(l => (productById.get(l.product.id)?.price ?? l.product.price) !== l.product.price).map(l => [l.product.id, l.product.price])),
     [cartLines, productById]
   );
 
@@ -587,7 +635,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const activeOrder = orders.find(o => o.id === activeOrderId) ?? orders.find(o => o.status !== 'delivered' && o.status !== 'cancelled');
 
-  const placeOrder = async (address: DeliveryAddress, paymentMethod: PaymentMethod, tip: number) => {
+  const placeOrder = async (address: DeliveryAddress, paymentMethod: PaymentMethod, expectedTotal: number) => {
     if (!currentUser) {
       openAuth('login');
       showToast('Please log in or create an account to place your order', 'info');
@@ -600,7 +648,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       store: storeProfile,
       address,
       paymentMethod,
-      tip,
+      tip: 0, // no longer asked for; the field stays because earlier orders have one
+      expectedTotal,
     }));
     if (!order) return null;
     setActiveOrderId(order.id);
@@ -667,7 +716,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [emailOrderLink] = useState<string | null>(() =>
     window.location.pathname.startsWith('/admin') ? null : new URLSearchParams(window.location.search).get('order')
   );
-  const [activeTab, setActiveTab] = useState<AppTab>(emailOrderLink ? 'tracking' : 'shop');
+  // Alerts on the device open their own screen: /?open=notifications.
+  const [activeTab, setActiveTab] = useState<AppTab>(() => (emailOrderLink ? 'tracking' : alertScreen(window.location.search) ?? 'shop'));
+  useEffect(() => {
+    if (!alertScreen(window.location.search)) return;
+    window.history.replaceState(window.history.state, '', window.location.pathname + window.location.hash);
+  }, []);
+  useEffect(() => {
+    // An alert was tapped while the app was already open.
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type !== 'seylat-open') return;
+      const url = new URL(String(e.data.url), window.location.origin);
+      if (url.pathname.startsWith('/admin')) return; // the admin dashboard handles its own
+      const order = url.searchParams.get('order');
+      if (order) setActiveOrderId(order);
+      setActiveTab(order ? 'tracking' : alertScreen(url.search) ?? 'shop');
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const isRestoringTabFromHistory = useRef(false);
 
   useEffect(() => {
@@ -816,6 +885,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         actor,
         stats,
         support,
+        inbox,
         supportTarget,
         openSupport,
         myDiscount,
@@ -853,6 +923,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cart,
         cartCount,
         cartSubtotal,
+        cartOldPrices,
         addToCart,
         setCartUnits,
         removeFromCart,

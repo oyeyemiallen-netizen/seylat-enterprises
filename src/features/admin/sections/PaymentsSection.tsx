@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { doc, getDoc } from 'firebase/firestore';
 import { BadgeCheck, ChevronRight, Eye, FileText, Loader2, MessageSquarePlus, ReceiptText, ShieldAlert, ShieldCheck, Undo2, Wallet, XCircle } from 'lucide-react';
 import { db } from '../../../services/firebase';
+import { isSafeEvidence } from '../../../utils/evidenceFile';
 import { useApp } from '../../../context/AppContext';
 import { Order, PaymentEvidence, PaymentMethod, PaymentRecord } from '../../../types';
 import {
@@ -202,8 +203,10 @@ const PaymentReview: React.FC<{ order: Order; onClose: () => void }> = ({ order,
             <p className="text-slate-600">Sent {formatDateTime(sub.submittedAt)}{sub.note ? ` · “${sub.note}”` : ''}</p>
             {sub.evidenceId && (
               evidence ? (
-                evidence.contentType === 'application/pdf'
-                  ? <a href={evidence.dataUrl} download={evidence.fileName} className="inline-flex items-center gap-1 text-emerald-800 font-bold underline"><FileText className="w-3.5 h-3.5" /> Open {evidence.fileName}</a>
+                !isSafeEvidence(evidence)
+                  ? <p role="alert" className="font-semibold text-rose-700">This upload is not a real photo or PDF, so it was not opened. Ask the customer to send it again.</p>
+                  : evidence.contentType === 'application/pdf'
+                  ? <a href={evidence.dataUrl} download={`${evidence.fileName.replace(/\.\w+$/, '') || 'payment'}.pdf`} className="inline-flex items-center gap-1 text-emerald-800 font-bold underline"><FileText className="w-3.5 h-3.5" /> Open {evidence.fileName}</a>
                   : <a href={evidence.dataUrl} target="_blank" rel="noreferrer"><img src={evidence.dataUrl} alt="Payment evidence uploaded by the customer" className="mt-1 max-h-80 rounded-xl border border-amber-200" /></a>
               ) : (
                 <Btn small onClick={() => loadEvidence(sub.evidenceId!)}><Eye className="w-3.5 h-3.5" /> View uploaded evidence</Btn>

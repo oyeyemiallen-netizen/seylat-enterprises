@@ -23,7 +23,7 @@ const messageRef = (conversationId: string, id: string) => doc(db, 'conversation
 /** An id chosen before sending, and kept for retries, so sending twice can never create two messages. */
 export const newSupportId = () => doc(conversations()).id;
 
-const ms = (v: unknown): number | undefined => (v instanceof Timestamp ? v.toMillis() : undefined);
+export const ms = (v: unknown): number | undefined => (v instanceof Timestamp ? v.toMillis() : undefined);
 
 function toConversation(d: QueryDocumentSnapshot<DocumentData>): Conversation {
   const c = d.data({ serverTimestamps: 'estimate' });

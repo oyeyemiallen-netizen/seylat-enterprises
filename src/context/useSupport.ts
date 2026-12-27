@@ -3,6 +3,7 @@ import { Conversation, SupportSide } from '../types';
 import { markDelivered, watchCustomerConversations, watchOpenConversations } from '../services/support';
 import { conversationTitle } from '../utils/support';
 import { playAlertSound } from '../utils/alertSound';
+import { alertDevice } from '../services/push';
 
 export interface Support {
   /** Which side this person is on, or null when messaging is not for them. */
@@ -51,6 +52,10 @@ export function useSupport(uid: string | undefined, side: SupportSide | null, no
         for (const c of fresh) {
           if (side === 'customer') notify(`New reply from customer care about ${conversationTitle(c)}.`, 'info');
           else notify(`${c.lastStaffAt ? 'New reply' : 'New enquiry'} from ${c.customerName}: ${c.lastText}`, 'alert');
+          void alertDevice(uid, {
+            title: side === 'customer' ? 'Reply from customer care' : `Message from ${c.customerName}`,
+            body: c.lastText, tag: `support-${c.id}`, url: side === 'customer' ? '/?open=support' : '/admin?section=messages',
+          });
         }
         if (fresh.length && side === 'staff') playAlertSound();
       }

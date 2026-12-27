@@ -2,11 +2,12 @@ import React, { useState } from 'react';
 import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { X, Clock, Plus, Minus, ShieldCheck, HeartHandshake, MessageCircleQuestion } from 'lucide-react';
+import { QuantityChoices } from '../../components/QuantityChoices';
 import { QuantityInput } from '../../components/QuantityInput';
 import { ProductImage } from '../../components/ProductImage';
 import { productRef } from '../../services/support';
 import { isProductAvailable } from '../../utils/format';
-import { cannotDivideText, enabledPortions, formatUnits, lineValue, minUnits, mostUnits, nextDown, nextUp, portionForUnits, portionPrice, PORTION_NAMES, PORTION_SIZE, quantityLabel, soldInParts, stepOf, unitsLabel, unitsOf } from '../../utils/purchaseOptions';
+import { cannotDivideText, enabledPortions, formatUnits, lineValue, minUnits, mostUnits, nextDown, nextUp, portionForUnits, PORTION_SIZE, quantityLabel, soldInParts, stepOf, unitsLabel, unitsOf } from '../../utils/purchaseOptions';
 import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 interface ProductDetailSheetProps {
@@ -117,28 +118,8 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product:
             {soldInParts(product) && (
               <fieldset className="mt-4">
                 <legend className="text-xs font-bold text-slate-700 mb-2">Choose your quantity</legend>
-                <div className="grid grid-cols-3 gap-2" role="radiogroup" aria-label="Quantity option">
-                  {portions.map(x => {
-                    const size = PORTION_SIZE[x];
-                    const none = size > most || size < least;
-                    const on = quantity === size;
-                    return (
-                      <button
-                        key={x}
-                        type="button"
-                        role="radio"
-                        aria-checked={on}
-                        disabled={none}
-                        onClick={() => setQuantity(size)}
-                        className={`min-h-[64px] px-2 py-2 rounded-xl border-2 text-center transition-colors disabled:opacity-40 ${on ? 'border-emerald-700 bg-emerald-50' : 'border-slate-200 bg-white hover:border-emerald-300'}`}
-                      >
-                        <span className="block text-xs font-extrabold text-slate-900">{PORTION_NAMES[x]} <span className="text-slate-500 font-semibold">({size})</span></span>
-                        <span className="block text-sm font-bold text-emerald-800 tabular-nums">{storeProfile.currencySymbol}{portionPrice(product.price, x).toLocaleString()}</span>
-                        {none && <span className="block text-[10px] text-rose-700">{size > most ? 'Not enough stock' : 'Below minimum'}</span>}
-                      </button>
-                    );
-                  })}
-                </div>
+                <QuantityChoices product={product} value={quantity} least={least} most={most} onPick={setQuantity} />
+                <p className="mt-2 text-xs text-slate-600">For more, use − and + below or type an amount, such as {enabledPortions(product).includes('quarter') ? '1.25 or 2.5' : '1.5 or 2.5'}.</p>
               </fieldset>
             )}
             {(min > 0 || inCart > 0) && (

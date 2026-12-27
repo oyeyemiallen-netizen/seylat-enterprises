@@ -20,10 +20,24 @@ import {
   query,
   orderBy
 } from 'firebase/firestore';
+import { initializeAppCheck, ReCaptchaEnterpriseProvider } from 'firebase/app-check';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 // Initialize Firebase App
 export const app = initializeApp(firebaseConfig);
+
+/**
+ * Robot protection (Firebase App Check). It starts once the site's reCAPTCHA key is filled in as
+ * "recaptchaSiteKey" in firebase-applet-config.json; the key is public, not a secret. Switch on "Enforce"
+ * in the Firebase console only after the live site has been seen sending verified requests.
+ */
+const protect = (target: typeof app) => {
+  if (firebaseConfig.recaptchaSiteKey) {
+    initializeAppCheck(target, { provider: new ReCaptchaEnterpriseProvider(firebaseConfig.recaptchaSiteKey), isTokenAutoRefreshEnabled: true });
+  }
+  return target;
+};
+protect(app);
 
 // Initialize Cloud Firestore with specified Database ID
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -38,7 +52,7 @@ export const googleProvider = new GoogleAuthProvider();
  */
 export const getStaffCreationAuth = () => {
   const name = 'staff-account-creation';
-  const secondaryApp = getApps().some(a => a.name === name) ? getApp(name) : initializeApp(firebaseConfig, name);
+  const secondaryApp = getApps().some(a => a.name === name) ? getApp(name) : protect(initializeApp(firebaseConfig, name));
   return getAuth(secondaryApp);
 };
 
@@ -78,53 +92,6 @@ export function describeFirebaseError(error: unknown): string {
     default:
       return error instanceof Error && error.message ? error.message : 'Something went wrong. Please try again.';
   }
-}
-
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
-
-export interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-  authInfo: {
-    userId?: string | null;
-    email?: string | null;
-    emailVerified?: boolean | null;
-    isAnonymous?: boolean | null;
-    tenantId?: string | null;
-    providerInfo?: {
-      providerId?: string | null;
-      email?: string | null;
-    }[];
-  };
-}
-
-export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
-      providerInfo: auth.currentUser?.providerData?.map(provider => ({
-        providerId: provider.providerId,
-        email: provider.email,
-      })) || [],
-    },
-    operationType,
-    path,
-  };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
 }
 
 // Initial connection verification test

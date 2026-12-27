@@ -14,8 +14,9 @@ import {
   StoreProfile,
   UserProfile,
 } from '../types';
-import { countOf, formatUnits, lineValue, portionOf } from '../utils/purchaseOptions';
+import { countOf, formatUnits, isQuarterStep, lineValue, portionOf } from '../utils/purchaseOptions';
 import { Actor, historyEntry, inventoryEntry, newOrderNumber, OperationError, reserveStock } from './operations';
+import { notifyOrder } from './inbox';
 import { computeDiscount, DiscountRequest, originalOrderAmount } from '../utils/discounts';
 import { addressLine, formatMoney, nowIso } from '../utils/format';
 
@@ -190,7 +191,7 @@ function customerNote(totals: { total: number }, impact: { received: number; bal
  */
 export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: Actor): Promise<void> {
   if (draft.reason.trim().length < 3) throw new OperationError('Say briefly why the order is being changed.');
-  await runTransaction(db, async tx => {
+  const { changed, text } = await runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
@@ -290,7 +291,9 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
       before: oldSnap, after: newSnap, stockChanges, overrides: draft.overrides,
       amountReceived: impact.received, balanceDue: impact.balanceDue, refundDue: impact.refundDue,
     }, actor, at);
+    return { changed: { ...order, total: totals.total } as Order, text: customerNote(totals, impact) };
   });
+  notifyOrder(changed, 'order_updated', text.replace('Your order was', `Order ${changed.orderNumber} was`));
 }
 
 function writeEditRecord(
@@ -387,6 +390,7 @@ export async function createStaffOrder(draft: OrderDraft, customer: OrderCustome
       overrides: draft.overrides, amountReceived: 0, balanceDue: order.total, refundDue: 0,
     }, actor, at);
   });
+  notifyOrder(order, invoiced ? 'awaiting_payment' : 'order_placed');
   return order;
 }
 
@@ -400,7 +404,7 @@ export async function saveCustomerAgreement(
   actor: Actor
 ): Promise<void> {
   const specialPrices = data.specialPrices.filter(s => s.productId && Number.isInteger(s.price) && s.price >= 0);
-  const limits = data.limits.filter(l => l.productId && Number.isInteger(l.maxQty) && l.maxQty > 0);
+  const limits = data.limits.filter(l => l.productId && isQuarterStep(l.maxQty) && l.maxQty > 0);
   if (specialPrices.length > 200 || limits.length > 200) throw new OperationError('An arrangement can list at most 200 products of each kind.');
   const agreement: CustomerAgreement = {
     customerId: customer.id,

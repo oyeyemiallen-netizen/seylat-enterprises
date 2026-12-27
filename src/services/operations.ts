@@ -21,7 +21,9 @@ import {
   StoreProfile,
   UserProfile,
 } from '../types';
-import { FULFILMENT_FLOW, formatMoney, nowIso, ORDER_STATUS_LABELS, PRE_PAYMENT_STATUSES, splitReceived } from '../utils/format';
+import { FULFILMENT_FLOW, formatMoney, hasConfirmedPrice, nowIso, ORDER_STATUS_LABELS, PRE_PAYMENT_STATUSES, splitReceived } from '../utils/format';
+import { checkOrder } from '../utils/orderCheck';
+import { notifyOrder } from './inbox';
 import { accountDiscountLine, computeDiscount, discountEditable, DiscountRequest, originalOrderAmount } from '../utils/discounts';
 
 export class OperationError extends Error {}
@@ -86,6 +88,8 @@ export interface PlaceOrderInput {
   address: DeliveryAddress;
   paymentMethod: PaymentMethod;
   tip: number;
+  /** The total shown at checkout. The order is not placed at a different amount. */
+  expectedTotal?: number;
 }
 
 /** Checks the cart against the live catalogue; returns problems a customer must fix before ordering. */
@@ -98,6 +102,7 @@ export function findCartProblems(cart: CartItem[], products: Product[], limits?:
     const live = byId.get(item.product.id);
     const total = ordered.get(item.product.id) ?? 0; // full units, across full, half and quarter lines
     if (!live || live.active === false) problems.add(`${item.product.name} is no longer available.`);
+    else if (!hasConfirmedPrice(live)) problems.add(`${live.name} has no price at the moment. Remove it to continue.`);
     else if (!live.inStock || live.stockCount <= 0) problems.add(`${live.name} is out of stock.`);
     else if (!enabledPortions(live).includes(portionOf(item))) problems.add(`${live.name} is no longer sold as a ${portionLabel(portionOf(item), live.unit).toLowerCase()}. Remove it and choose another quantity.`);
     else if (!(item.quantity > 0) || !Number.isInteger(countOf(item))) problems.add(`Choose the quantity of ${live.name} again.`);
@@ -140,6 +145,9 @@ export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
   const accountLine = accountDiscountLine(await readCustomerDiscount(input.customer.id), subtotal);
   const discount = accountLine?.amount ?? 0;
   const total = subtotal + tip - discount;
+  if (input.expectedTotal !== undefined && input.expectedTotal !== total) {
+    throw new OperationError('A price or discount changed while you were checking out. Please check the new total, then submit again.');
+  }
 
   const ref = doc(collection(db, 'orders'));
   const createdAt = nowIso();
@@ -181,6 +189,7 @@ export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
     batch.set(recRef, record);
   }
   await batch.commit();
+  notifyOrder(order, 'order_placed');
   return order;
 }
 
@@ -214,7 +223,7 @@ export async function readCustomerDiscount(customerId: string): Promise<Customer
  * Only before any payment is submitted or confirmed. Every change is kept in discountRecords.
  */
 export async function setOrderDiscount(orderId: string, requests: DiscountRequest[], actor: Actor, note?: string): Promise<void> {
-  await runTransaction(db, async tx => {
+  const changed = await runTransaction(db, async tx => {
     const orderRef = doc(db, 'orders', orderId);
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new OperationError('Order not found.');
@@ -250,7 +259,11 @@ export async function setOrderDiscount(orderId: string, requests: DiscountReques
       ...(note?.trim() ? { note: note.trim().slice(0, 300) } : {}),
     };
     tx.set(recRef, record);
+    return { ...order, discount, total };
   });
+  notifyOrder(changed, 'order_updated', changed.discount === 0
+    ? `The discount on order ${changed.orderNumber} was removed. New total: ${formatMoney(changed.total, '₦')}.`
+    : `A discount of ${formatMoney(changed.discount, '₦')} was applied to order ${changed.orderNumber}. New total: ${formatMoney(changed.total, '₦')}.`);
 }
 
 /** Gives a registered customer a special discount (or changes it). Applies to their future orders. */
@@ -310,11 +323,14 @@ export async function removeCustomerDiscount(existing: CustomerDiscount, actor: 
  * and issues the invoice (status "Awaiting payment"). The first time, the items are reserved: taken out
  * of stock in the same transaction (put back if the order is cancelled). The fee can be corrected while
  * no payment has been confirmed.
+ *
+ * The first time, the order is also compared with the live catalogue. `accepted` lists the differences staff
+ * have read and agreed to; any other difference stops the invoice.
  */
-export async function setTransportFee(orderId: string, fee: number, actor: Actor): Promise<void> {
+export async function setTransportFee(orderId: string, fee: number, actor: Actor, accepted: string[] = []): Promise<void> {
   if (!Number.isFinite(fee) || fee < 0) throw new OperationError('Enter a transportation cost of 0 or more.');
   const transport = Math.round(fee);
-  await runTransaction(db, async tx => {
+  const { changed, first, corrected } = await runTransaction(db, async tx => {
     const orderRef = doc(db, 'orders', orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new OperationError('Order not found.');
@@ -326,6 +342,13 @@ export async function setTransportFee(orderId: string, fee: number, actor: Actor
 
     const productRefs = order.items.map(i => doc(db, 'products', i.product.id));
     const productSnaps = order.stockDeducted ? [] : await Promise.all(productRefs.map(r => tx.get(r)));
+    let differences: string[] = [];
+    if (!order.stockDeducted) {
+      const check = checkOrder(order, productSnaps.filter(s => s.exists()).map(s => s.data() as Product));
+      if (check.invalid.length) throw new OperationError(`This order cannot be invoiced. ${check.invalid.join(' ')} Reject it, or correct it with Edit Order.`);
+      if (check.review.some(r => !accepted.includes(r))) throw new OperationError(`Check this order against your shop first. ${check.review.join(' ')}`);
+      differences = check.review;
+    }
     const at = nowIso();
     if (!order.stockDeducted) reserveStock(tx, order, orderId, productRefs, productSnaps, actor, at);
 
@@ -339,6 +362,7 @@ export async function setTransportFee(orderId: string, fee: number, actor: Actor
       transportFeeSetAt: at,
       transportFeeSetBy: actor.uid,
       transportFeeSetByName: actor.name,
+      ...(differences.length ? { differencesAccepted: { items: differences, by: actor.uid, byName: actor.name, at } } : {}),
       invoiceIssuedAt: at,
       updatedAt: at,
       ...(first || order.deliveryFee !== transport
@@ -347,7 +371,10 @@ export async function setTransportFee(orderId: string, fee: number, actor: Actor
             : `Transportation cost corrected to ${transport}. Updated invoice total: ${total}.`)) }
         : {}),
     });
+    return { changed: { ...order, deliveryFee: transport, total, status: 'awaiting_payment' } as Order, first, corrected: order.deliveryFee !== transport };
   });
+  if (first) notifyOrder(changed, 'awaiting_payment');
+  else if (corrected) notifyOrder(changed, 'order_updated', `The transportation cost of order ${changed.orderNumber} is now ${formatMoney(transport, '₦')}. New total: ${formatMoney(changed.total, '₦')}.`);
 }
 
 /** Takes an order's items out of stock inside a transaction; fails if anything is short. */
@@ -411,6 +438,7 @@ export async function advanceOrder(order: Order, next: OrderStatus, actor: Actor
       statusHistory: arrayUnion(historyEntry(actor, next, note ?? CUSTOMER_STATUS_NOTES[next])),
     });
   });
+  if (next === 'processing' || next === 'ready' || next === 'out_for_delivery' || next === 'delivered') notifyOrder({ ...order, status: next }, next);
 }
 
 const CUSTOMER_STATUS_NOTES: Partial<Record<OrderStatus, string>> = {
@@ -425,7 +453,7 @@ const CUSTOMER_STATUS_NOTES: Partial<Record<OrderStatus, string>> = {
  * inventory once only (guarded by stockRestored inside the transaction). Payment records are kept.
  */
 export async function cancelOrder(orderId: string, reason: string, restoreStock: boolean, actor: Actor): Promise<void> {
-  await runTransaction(db, async tx => {
+  const cancelled = await runTransaction(db, async tx => {
     const orderRef = doc(db, 'orders', orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new OperationError('Order not found.');
@@ -459,7 +487,9 @@ export async function cancelOrder(orderId: string, reason: string, restoreStock:
       ...(shouldRestore ? { stockRestored: true } : {}),
       statusHistory: arrayUnion(historyEntry(actor, 'cancelled', reason)),
     });
+    return { ...order, status: 'cancelled' } as Order;
   });
+  notifyOrder(cancelled, 'cancelled', reason);
 }
 
 export async function assignCourier(orderId: string, courier: Courier, actor: Actor): Promise<void> {
@@ -584,7 +614,7 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
   const reference = input.reference.trim().slice(0, 120);
   if (!Number.isFinite(amount) || amount <= 0) throw new OperationError('Enter the amount you confirmed in the account.');
   if (input.method !== 'cash_on_delivery' && refKey(reference).length < 3) throw new OperationError('Enter the bank or POS reference you checked.');
-  return runTransaction(db, async tx => {
+  const { changed, fullyPaid, receiptNumber } = await runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
@@ -638,14 +668,22 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
       ...(input.note?.trim() ? { note: input.note.trim().slice(0, 500) } : {}),
       by: actor.uid, byName: actor.name,
     }, at);
-    return { fullyPaid, receiptNumber };
+    return {
+      fullyPaid, receiptNumber,
+      changed: {
+        ...order, amountReceived: after, paymentStatus: fullyPaid ? 'paid' : 'partial',
+        status: !PRE_PAYMENT_STATUSES.includes(order.status) ? order.status : fullyPaid ? 'payment_confirmed' : 'awaiting_payment',
+      } as Order,
+    };
   });
+  notifyOrder(changed, fullyPaid ? 'payment_confirmed' : 'payment_partial');
+  return { fullyPaid, receiptNumber };
 }
 
 /** Staff could not verify the payment. The reason is shown to the customer, who can send details again. */
 export async function rejectPayment(orderId: string, reason: string, internalNote: string, actor: Actor): Promise<void> {
   if (reason.trim().length < 3) throw new OperationError('Give the customer a short reason.');
-  await runTransaction(db, async tx => {
+  const rejected = await runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
@@ -660,7 +698,9 @@ export async function rejectPayment(orderId: string, reason: string, internalNot
       statusHistory: arrayUnion(historyEntry(actor, 'awaiting_payment', `Payment could not be verified: ${reason.trim()}`)),
     });
     paymentRecord(tx, order, orderId, { action: 'rejected', amount: 0, note: [reason.trim(), internalNote.trim()].filter(Boolean).join(' — Internal: '), reference: order.paymentSubmission?.reference, by: actor.uid, byName: actor.name }, at);
+    return { ...order, status: 'awaiting_payment' } as Order;
   });
+  notifyOrder(rejected, 'payment_rejected', reason.trim().slice(0, 300));
 }
 
 /** An internal verification note (never shown to the customer). */
@@ -673,7 +713,7 @@ export async function addPaymentNote(order: Order, note: string, actor: Actor): 
 
 /** Marks a confirmed payment on a cancelled order as refunded. The original confirmation stays in the history. */
 export async function refundPayment(orderId: string, note: string, actor: Actor): Promise<void> {
-  await runTransaction(db, async tx => {
+  const refunded = await runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
@@ -682,7 +722,9 @@ export async function refundPayment(orderId: string, note: string, actor: Actor)
     const at = nowIso();
     tx.update(ref, { paymentStatus: 'refunded', updatedAt: at });
     paymentRecord(tx, order, orderId, { action: 'refunded', amount: order.amountReceived ?? 0, ...(note.trim() ? { note: note.trim().slice(0, 500) } : {}), by: actor.uid, byName: actor.name }, at);
+    return { ...order, paymentStatus: 'refunded' } as Order;
   });
+  notifyOrder(refunded, 'payment_refunded');
 }
 
 // ---------------------------------------------------------------------------

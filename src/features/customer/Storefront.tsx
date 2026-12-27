@@ -7,7 +7,7 @@ import { ProductDetailSheet } from './ProductDetailSheet';
 import { HomeSearch } from './HomeSearch';
 import { CategoryProducts } from './CategorySearch';
 import { useShopCategories } from './useShopCategories';
-import { ArrowRight, Sparkles, ChevronRight, User, Star, Clock3, Loader2 } from 'lucide-react';
+import { ArrowRight, ChevronRight, User, Star, Clock3, Loader2 } from 'lucide-react';
 
 export const Storefront: React.FC = () => {
   const { 
@@ -75,7 +75,6 @@ export const Storefront: React.FC = () => {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-7 sm:py-12 grid lg:grid-cols-12 gap-6 items-center">
           <div className="lg:col-span-7 z-10">
             <div className="flex items-center gap-2 text-xs font-bold text-emerald-300 mb-2.5">
-              <Sparkles className="w-4 h-4" />
               <span>Mobile Provisions & Supermarket Express</span>
             </div>
 

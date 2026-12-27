@@ -23,6 +23,7 @@ const PERMISSION_LABELS: Record<AdminPermission, string> = {
   customers: 'Customers: view customer details',
   reports: 'Reports & analytics',
   support: 'Customer care: read and answer customer messages',
+  announcements: 'Announcements & notifications: send messages to customers',
 };
 
 /**

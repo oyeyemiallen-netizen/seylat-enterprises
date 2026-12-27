@@ -1,10 +1,10 @@
 import React, { useState, useRef } from 'react';
 import { PurchaseOptions, Product, ProductCategory, UNCATEGORIZED } from '../../types';
-import { enabledPortions, isQuarterStep, PORTION_NAMES, PORTION_SIZE, PORTIONS, portionPrice, toQuarter, unitsLabel } from '../../utils/purchaseOptions';
+import { enabledPortions, isQuarterStep, lineValue, PORTION_NAMES, PORTION_SIZE, PORTIONS, QUICK_LABELS, quickAmounts, toQuarter, unitsLabel } from '../../utils/purchaseOptions';
 import { guessWholesaleUnit, isWholesaleUnit, WHOLESALE_UNITS, WholesaleUnit } from '../../utils/wholesaleUnits';
 import { UNCATEGORIZED_LABEL } from '../../data/categories';
 import { useApp } from '../../context/AppContext';
-import { X, Upload, Sparkles, Check, Image as ImageIcon, Plus, Zap, Loader2, Trash2, RefreshCw, Undo2 } from 'lucide-react';
+import { X, Upload, Check, Image as ImageIcon, Plus, Zap, Loader2, Trash2, RefreshCw, Undo2 } from 'lucide-react';
 import { createProduct, findSameName, saveProductChanges } from '../../services/operations';
 import {
   ACCEPT_ATTRIBUTE, deleteStoredImage, isPlaceholderImage, isStoredImage, PLACEHOLDER_IMAGE, prepareProductImage, PreparedImage, storeProductImage,
@@ -114,6 +114,17 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
     const on = enabledPortions(productToEdit ?? {});
     return { full: on.includes('full'), half: on.includes('half'), quarter: on.includes('quarter') };
   });
+  // The three ways to sell a product, plus the product's own setting if it was saved as another mix.
+  const [saleChoices] = useState(() => {
+    const list: { label: string; options: PurchaseOptions }[] = [
+      { label: 'Whole quantity only', options: { full: true, half: false, quarter: false } },
+      { label: 'Whole and half quantities', options: { full: true, half: true, quarter: false } },
+      { label: 'Whole, half and quarter quantities', options: { full: true, half: true, quarter: true } },
+    ];
+    return list.some(c => PORTIONS.every(x => c.options[x] === options[x]))
+      ? list
+      : [...list, { label: `Current setting: ${PORTIONS.filter(x => options[x]).map(x => PORTION_NAMES[x].toLowerCase()).join(' and ')} only`, options }];
+  });
   const [minPerOrder, setMinPerOrder] = useState(productToEdit?.minPerOrder ? String(productToEdit.minPerOrder) : '');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -197,13 +208,17 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
       return;
     }
     const parsedPrice = sellingPrice;
-    const parsedThreshold = lowStockThreshold.trim() ? Math.max(0, parseInt(lowStockThreshold) || 0) : undefined;
+    const parsedThreshold = lowStockThreshold.trim() ? Math.max(0, toQuarter(parseFloat(lowStockThreshold) || 0)) : undefined;
     // 0 means no limit (so a limit can be cleared on an existing product).
-    const parsedMax = maxPerOrder.trim() ? Math.max(0, parseInt(maxPerOrder) || 0) : 0;
+    const parsedMax = maxPerOrder.trim() ? parseFloat(maxPerOrder) : 0;
+    if (!isQuarterStep(parsedMax) || parsedMax < 0) {
+      setUploadError('The maximum per order must be a whole number, or end in .25, .5 or .75.');
+      return;
+    }
     const parsedPrepTime = parseInt(prepTimeMinutes) || 5;
     const parsedStock = Math.max(0, toQuarter(parseFloat(stockCount) || 0));
     if (!PORTIONS.some(x => options[x])) {
-      setUploadError('Switch on at least one purchase option: full, half or quarter.');
+      setUploadError('Switch on at least one purchase option: whole, half or quarter.');
       return;
     }
     const smallest = Math.min(...PORTIONS.filter(x => options[x]).map(x => PORTION_SIZE[x]));
@@ -293,7 +308,6 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
         <div className="p-4 sm:p-5 bg-gradient-to-r from-emerald-900 to-emerald-950 text-white flex items-center justify-between shrink-0">
           <div>
             <div className="flex items-center gap-1.5 text-xs text-emerald-300 font-bold mb-0.5">
-              <Sparkles className="w-3.5 h-3.5" />
               <span>Inventory Management</span>
             </div>
             <h2 className="text-lg sm:text-xl font-bold font-display">
@@ -405,7 +419,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  SP – Price of one full {unit.toLowerCase()} ({storeProfile.currencySymbol})
+                  SP – Price of one whole {unit.toLowerCase()} ({storeProfile.currencySymbol})
                 </label>
                 <input
                   type="number"
@@ -420,7 +434,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
 
               <div>
                 <label className="block text-[11px] font-bold text-slate-700 mb-1">
-                  Stock (full {unit.toLowerCase()}s) *
+                  Stock (whole {unit.toLowerCase()}s) *
                 </label>
                 <input
                   type="number"
@@ -465,28 +479,31 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
             <legend className="sr-only">Purchase options</legend>
             <div>
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-950 block">Purchase options</span>
-              <p className="text-[11px] text-slate-600 mt-0.5">Choose what customers can buy. Switch on half or quarter only if this {unit.toLowerCase()} can really be divided.</p>
+              <p className="text-[11px] text-slate-600 mt-0.5">Choose how customers can buy this product. Allow halves or quarters only if this {unit.toLowerCase()} can really be divided.</p>
             </div>
-            <div className="grid grid-cols-3 gap-2">
-              {PORTIONS.map(x => {
+            <div className="space-y-2" role="radiogroup" aria-label="Purchase options">
+              {saleChoices.map(c => {
+                const on = PORTIONS.every(x => options[x] === c.options[x]);
                 const sp = Math.round(parseFloat(price));
                 return (
-                  <label key={x} className={`p-2.5 rounded-xl border-2 cursor-pointer ${options[x] ? 'border-emerald-600 bg-white' : 'border-slate-200 bg-slate-50 text-slate-500'}`}>
-                    <span className="flex items-center gap-1.5 text-xs font-bold">
-                      <input type="checkbox" checked={options[x]} onChange={e => setOptions(o => ({ ...o, [x]: e.target.checked }))} className="w-4 h-4 rounded text-emerald-600 focus:ring-0" />
-                      {PORTION_NAMES[x]} ({PORTION_SIZE[x]})
+                  <label key={c.label} className={`flex items-start gap-2.5 p-3 rounded-xl border-2 cursor-pointer ${on ? 'border-emerald-600 bg-white' : 'border-slate-200 bg-white/60'}`}>
+                    <input type="radio" name="sale-choice" checked={on} onChange={() => setOptions(c.options)} className="mt-0.5 w-4 h-4 text-emerald-600 focus:ring-0" />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-slate-900">{c.label}</span>
+                      <span className="block text-xs text-slate-600 tabular-nums">
+                        {sp > 0 ? quickAmounts({ purchaseOptions: c.options }).map(n => `${QUICK_LABELS[n]} = ${storeProfile.currencySymbol}${lineValue({ product: { price: sp }, quantity: n }).toLocaleString()}`).join(' · ') : 'Prices show once the SP is set'}
+                      </span>
                     </span>
-                    <span className="block mt-1 text-xs font-semibold tabular-nums">{sp > 0 ? `${storeProfile.currencySymbol}${portionPrice(sp, x).toLocaleString()}` : 'No price yet'}</span>
                   </label>
                 );
               })}
             </div>
             <label className="flex flex-wrap items-center gap-2 text-xs font-bold text-slate-700">
-              <span>Minimum purchase (full {unit.toLowerCase()}s)</span>
+              <span>Minimum purchase (whole {unit.toLowerCase()}s)</span>
               <input type="number" min={0} step={0.25} value={minPerOrder} onChange={e => setMinPerOrder(e.target.value)} placeholder="None" aria-label="Minimum purchase quantity" className="w-20 p-2 text-xs border border-slate-200 rounded-lg bg-white" />
               {parseFloat(minPerOrder) > 0 && <span className="font-medium text-slate-500">= {unitsLabel(parseFloat(minPerOrder), unit)}</span>}
             </label>
-            <p className="text-[11px] text-slate-500">Half and quarter prices are worked out from the SP. Selling a half takes 0.5 from stock, a quarter takes 0.25.</p>
+            <p className="text-[11px] text-slate-500">Part prices are worked out from the SP. Selling ½ takes 0.5 from stock, and ¼ takes 0.25.</p>
           </fieldset>
 
           {/* Prep time & Badge */}
@@ -521,11 +538,10 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
           {/* Description */}
           <div>
             <label className="block text-xs font-bold text-slate-800 mb-1">
-              Description & Artisan Notes *
+              Description & Artisan Notes (optional)
             </label>
             <textarea
               rows={2}
-              required
               value={description}
               onChange={e => setDescription(e.target.value)}
               placeholder="Describe your artisan preparation, taste notes, origins, and serving suggestions..."
@@ -649,6 +665,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
               <input
                 type="number"
                 min={0}
+                step="any"
                 value={lowStockThreshold}
                 onChange={e => setLowStockThreshold(e.target.value)}
                 placeholder={String(storeProfile.lowStockThreshold ?? 5)}
@@ -660,6 +677,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
               <input
                 type="number"
                 min={0}
+                step="any"
                 value={maxPerOrder}
                 onChange={e => setMaxPerOrder(e.target.value)}
                 placeholder="No limit"

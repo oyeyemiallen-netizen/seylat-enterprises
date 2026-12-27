@@ -13,6 +13,9 @@ import { EmailMessage } from './templates/orderParts';
 export const MAIL_LOG = 'mailLog';
 export const MAX_ATTEMPTS = 6;
 const IN_CALL_TRIES = 3;
+/** Customers' addresses stay in the owner-only mail log, never in the server logs. */
+const maskEmails = (text: string) => text.replace(/[^\s@<>"']+@[^\s@<>"']+/g, '[email]');
+
 const BACKOFF_MS = Number(process.env.EMAIL_BACKOFF_MS ?? 1000);
 
 export type MailStatus = 'pending' | 'sending' | 'sent' | 'failed' | 'disabled' | 'blocked' | 'skipped';
@@ -57,7 +60,7 @@ export async function recordNotSent(
       createdAt: nowIso(),
       updatedAt: nowIso(),
     });
-    logger.warn(`Email ${entry.key} ${entry.status}: ${entry.reason}`);
+    logger.warn(`Email ${entry.key} ${entry.status}: ${maskEmails(entry.reason ?? '')}`);
   } catch (e) {
     if (!isAlreadyExists(e)) throw e;
   }
@@ -170,7 +173,7 @@ export async function attemptSend(
     last = await sendViaResend(ref.id, mail, settings, send);
     if (last.ok) {
       await ref.update({ status: 'sent', providerId: last.id ?? '', attempts, sentAt: nowIso(), updatedAt: nowIso(), lastError: null });
-      logger.info(`Email ${ref.id} sent to ${mail.to}`);
+      logger.info(`Email ${ref.id} sent`);
       return 'sent';
     }
     if (!last.retryable) break;
@@ -184,7 +187,7 @@ export async function attemptSend(
     nextRetryAt: willRetry ? new Date(Date.now() + 15 * 60_000 * attempts).toISOString() : null,
     updatedAt: nowIso(),
   });
-  logger.error(`Email ${ref.id} failed after ${attempts} attempt(s): ${last.error}`);
+  logger.error(`Email ${ref.id} failed after ${attempts} attempt(s): ${maskEmails(last.error ?? 'Unknown error')}`);
   return 'failed';
 }
 

@@ -15,13 +15,16 @@ import { Btn, Card, EmptyState, Modal, SearchInput, SectionHeader } from './ui';
 import { ProductImageQuickEdit } from './ProductImageQuickEdit';
 import { isPlaceholderImage } from '../../../services/productImages';
 
+const SOLD_AS: Record<string, string> = { full: 'Whole only', 'full+half': 'Whole and half', 'full+half+quarter': 'Whole, half and quarter' };
+const soldAs = (p: Product) => enabledPortions(p).join('+');
+
 export const ProductsSection: React.FC = () => {
   const { allProducts, mergedProducts, productsLoaded, storeProfile, actor, runAction, can, showToast, categories, categoryLabel } = useApp();
   const sym = storeProfile.currencySymbol;
   const canEdit = can('products');
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>(ALL_CATEGORY);
-  const [show, setShow] = useState<'all' | 'for-sale' | 'needs-price' | 'out-of-stock' | 'active' | 'inactive' | 'demo' | 'genuine' | 'no-image' | 'with-image' | 'retail-hidden' | 'unit-check'>('all');
+  const [show, setShow] = useState<'all' | 'for-sale' | 'needs-price' | 'out-of-stock' | 'active' | 'inactive' | 'demo' | 'genuine' | 'no-image' | 'with-image' | 'retail-hidden' | 'in-parts' | 'unit-check'>('all');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [moveTarget, setMoveTarget] = useState('');
   const [stockEdit, setStockEdit] = useState<{ id: string; value: string } | null>(null);
@@ -51,12 +54,20 @@ export const ProductsSection: React.FC = () => {
           || (show === 'genuine' && p.isDemo !== true)
           || (show === 'no-image' && isPlaceholderImage(p.imageUrl))
           || (show === 'with-image' && !isPlaceholderImage(p.imageUrl))
+          || (show === 'in-parts' && soldInParts(p))
           || (show === 'retail-hidden' && isRetailSizeName(p.name))
           || (show === 'unit-check' && p.active !== false && unitNeedsCheck(p)))
         && (!q || p.name.toLowerCase().replace(/\s+/g, ' ').includes(q) || (p.brand ?? '').toLowerCase().includes(q)))
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [allProducts, search, category, show, known]);
   const shown = list.slice(0, limit);
+  // How one product is sold, changed straight from the list.
+  const setSoldAs = (p: Product, value: string) => {
+    if (!actor || value === soldAs(p)) return;
+    const on = value.split('+');
+    runAction(() => saveProductChanges(p.id, { purchaseOptions: { full: on.includes('full'), half: on.includes('half'), quarter: on.includes('quarter') } }, actor), `${p.name}: ${SOLD_AS[value]}`);
+  };
+
   // Full, half and quarter for many products at once.
   const [bulkOptions, setBulkOptions] = useState('');
   const applyBulkOptions = async () => {
@@ -67,7 +78,7 @@ export const ProductsSection: React.FC = () => {
     const ok = await runAction(async () => {
       for (let i = 0; i < ids.length; i += 10) await Promise.all(ids.slice(i, i + 10).map(id => saveProductChanges(id, { purchaseOptions }, actor)));
       return true;
-    }, `${ids.length} ${ids.length === 1 ? 'product' : 'products'} now sold as: ${on.join(', ')}`);
+    }, `${ids.length} ${ids.length === 1 ? 'product' : 'products'} now sold as: ${on.join(', ').replace('full', 'whole')}`);
     if (ok) { setSelected(new Set()); setBulkOptions(''); }
   };
 
@@ -209,6 +220,7 @@ export const ProductsSection: React.FC = () => {
           <option value="genuine">Genuine products only</option>
           <option value="no-image">Without an image ({allProducts.filter(p => isPlaceholderImage(p.imageUrl)).length})</option>
           <option value="with-image">With an image</option>
+          <option value="in-parts">Sold in halves or quarters ({allProducts.filter(soldInParts).length})</option>
           <option value="unit-check">Wholesale unit to check ({allProducts.filter(p => p.active !== false && unitNeedsCheck(p)).length})</option>
           <option value="retail-hidden">Retail sizes: roll, pcs, dozen, half ({allProducts.filter(p => isRetailSizeName(p.name)).length})</option>
         </select>
@@ -277,11 +289,8 @@ export const ProductsSection: React.FC = () => {
                     </form>
                   )}
                   <select value={bulkOptions} onChange={e => setBulkOptions(e.target.value)} className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white" aria-label="Purchase options for selected products">
-                    <option value="">Full / half / quarter…</option>
-                    <option value="full+half+quarter">Sell full, half and quarter</option>
-                    <option value="full+half">Sell full and half</option>
-                    <option value="full+quarter">Sell full and quarter</option>
-                    <option value="full">Sell full only</option>
+                    <option value="">How it is sold…</option>
+                    {Object.entries(SOLD_AS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                   </select>
                   {bulkOptions && <Btn small tone="primary" onClick={applyBulkOptions}>Apply to {selected.size}</Btn>}
                   <Btn small onClick={() => setSelectedActive(false)}><EyeOff className="w-3.5 h-3.5" /> Hide</Btn>
@@ -318,7 +327,12 @@ export const ProductsSection: React.FC = () => {
                     {!hasConfirmedPrice(p) && <span className="text-amber-700 font-bold">· Needs price</span>}
                     {p.active === false && <span className="font-bold">· Hidden</span>}
                     <span className="ml-1 text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-900" title="Wholesale unit">Per {wholesaleUnitOf(p)}</span>
-                    {soldInParts(p) && <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900" title="Purchase options">{enabledPortions(p).map(x => PORTION_NAMES[x]).join(' · ')}</span>}
+                    {canEdit ? (
+                      <select value={soldAs(p)} onChange={e => setSoldAs(p, e.target.value)} aria-label={`How ${p.name} is sold`} title="What customers can buy" className={`max-w-full text-[11px] font-semibold pl-1.5 pr-1 py-1 rounded-lg border ${soldInParts(p) ? 'bg-emerald-100 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-600'}`}>
+                        {Object.entries(SOLD_AS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                        {!SOLD_AS[soldAs(p)] && <option value={soldAs(p)}>{enabledPortions(p).map(x => PORTION_NAMES[x]).join(' and ')} only</option>}
+                      </select>
+                    ) : soldInParts(p) && <span className="text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900" title="Purchase options">{enabledPortions(p).map(x => PORTION_NAMES[x]).join(' · ')}</span>}
                     {p.active !== false && unitNeedsCheck(p) && <span className="text-[10px] text-amber-700 font-semibold" title="Unit was filled in automatically. Open the product to confirm it.">· unit to check</span>}
                   </div>
                   {p.updatedAt && <p className="text-[10px] text-slate-400">Updated {formatDateTime(p.updatedAt)}</p>}

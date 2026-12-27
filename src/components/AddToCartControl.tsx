@@ -18,7 +18,7 @@ export const AddToCartControl: React.FC<{ product: Product; onChoose: () => void
 
   if (!inCart && available && soldInParts(product)) {
     return (
-      <button type="button" onClick={onChoose} aria-label={`Choose full, half or quarter of ${product.name}`} className={addCls}>
+      <button type="button" onClick={onChoose} aria-label={`Choose how much ${product.name} to buy`} className={addCls}>
         <Plus className="w-3.5 h-3.5" /> Choose
       </button>
     );

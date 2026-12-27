@@ -1,3 +1,7 @@
+/** True when a stored upload is really the photo or PDF it says it is. Anything else is never opened. */
+export const isSafeEvidence = (e: { contentType: string; dataUrl: string }) =>
+  ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].includes(e.contentType) && e.dataUrl.startsWith(`data:${e.contentType};base64,`);
+
 /**
  * Turns a payment screenshot, photo or PDF slip into a small data URL that can be stored with the
  * payment (the free Firebase plan has no file storage). Images are resized and compressed.

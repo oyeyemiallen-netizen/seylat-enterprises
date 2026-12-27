@@ -7,6 +7,7 @@ import { StoreSettingsView } from '../../merchant/StoreSettingsView';
 import { PasswordField, FormMessage, passwordProblem } from '../../../components/FormFields';
 import { Btn, Card, SectionHeader } from './ui';
 import { EmailSettings } from './EmailSettings';
+import { AlertsCard } from '../../inbox/AlertsCard';
 
 export const SettingsSection: React.FC = () => {
   const { isOwner, can, staffUser } = useApp();
@@ -15,6 +16,7 @@ export const SettingsSection: React.FC = () => {
       <SectionHeader title="Settings" subtitle={`Signed in as ${staffUser?.name} (${staffUser ? staffRoleLabel(staffUser) : ''}).${isOwner ? ' Staff accounts are in User & Access.' : ''}`} />
       {(isOwner || can('products')) && <div className="-mx-4 sm:-mx-6"><StoreSettingsView /></div>}
       {isOwner && <EmailSettings />}
+      {can('support') && <AlertsCard about="new customer messages" />}
       <MyPassword />
     </div>
   );

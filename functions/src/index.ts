@@ -29,6 +29,7 @@ import { EmailContext, TemplateDataError } from './templates/layout';
 import { EmailMessage } from './templates/orderParts';
 import * as customerMail from './templates/customer';
 import * as adminMail from './templates/admin';
+import { alertAllCustomers, alertPeople, supportStaff } from './push';
 import { AdminPermission, Order, Product, StoreProfile, UserProfile } from './types';
 
 initializeApp();
@@ -331,3 +332,51 @@ export const retryFailedEmails = onSchedule({ schedule: 'every 30 minutes', secr
   const count = await retryFailed(db, settings());
   if (count) logger.info(`Retried ${count} email(s).`);
 });
+
+// ---------------------------------------------------------------------------
+// Alerts on phones and computers. The app saves the announcement, notification or message; these pass it on
+// to the devices of the people it is for, and to nobody else.
+// ---------------------------------------------------------------------------
+
+type Channel = 'announcements' | 'notifications';
+interface InboxRecord { title?: string; body?: string; orderId?: string }
+
+const inboxAlert = (channel: Channel, id: string, m: InboxRecord) => ({
+  title: m.title ?? 'Seylat Enterprises',
+  body: m.body ?? '',
+  tag: id,
+  url: m.orderId ? `/?order=${m.orderId}` : `/?open=${channel}`,
+});
+
+const forEveryone = (channel: Channel) => onDocumentCreated({ document: `${channel}/{id}`, database: DATABASE_ID }, async event => {
+  if (!event.data) return;
+  const sent = await alertAllCustomers(db, inboxAlert(channel, event.params.id, event.data.data()));
+  logger.info(`Alerted ${sent} device(s)`, { channel, id: event.params.id });
+});
+
+const forOneCustomer = (channel: Channel) => onDocumentCreated({ document: `users/{uid}/${channel}/{id}`, database: DATABASE_ID }, async event => {
+  if (!event.data) return;
+  await alertPeople(db, [event.params.uid], inboxAlert(channel, event.params.id, event.data.data()));
+});
+
+export const pushAnnouncement = forEveryone('announcements');
+export const pushNotification = forEveryone('notifications');
+export const pushCustomerAnnouncement = forOneCustomer('announcements');
+export const pushCustomerNotification = forOneCustomer('notifications');
+
+export const pushSupportMessage = onDocumentCreated(
+  { document: 'conversations/{conversationId}/messages/{messageId}', database: DATABASE_ID },
+  async event => {
+    if (!event.data) return;
+    const { conversationId } = event.params;
+    const message = event.data.data() as { from: 'customer' | 'staff'; text: string };
+    const conversation = (await db.doc(`conversations/${conversationId}`).get()).data();
+    if (!conversation) return;
+    const base = { body: message.text, tag: `support-${conversationId}` };
+    if (message.from === 'staff') {
+      await alertPeople(db, [conversation.customerId as string], { ...base, title: 'Reply from customer care', url: '/?open=support' });
+    } else {
+      await alertPeople(db, await supportStaff(db), { ...base, title: `Message from ${conversation.customerName}`, url: '/admin?section=messages' });
+    }
+  }
+);

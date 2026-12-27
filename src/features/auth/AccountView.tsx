@@ -19,12 +19,13 @@ import {
   LayoutDashboard,
   Lock,
   Repeat,
-  Headset,
+  Bell, Megaphone, Headset,
 } from 'lucide-react';
 import { OrderHistoryView } from '../customer/OrderHistoryView';
 import { TextField, PasswordField, FormMessage, passwordProblem } from '../../components/FormFields';
 import { describeFirebaseError } from '../../services/firebase';
 import { currentUserHasPassword, isGeneratedLoginEmail } from '../../services/auth';
+import { ConfirmEmailCard } from './ConfirmEmailCard';
 import { addressLine, formatDate, isLikelyEmail, isOrderOpen, normalizePhone } from '../../utils/format';
 import { AddressFields, AddressForm, addressFromFields, addressProblem, emptyAddressFields, fieldsFromAddress } from '../customer/AddressForm';
 
@@ -217,7 +218,7 @@ export const AccountView: React.FC = () => {
 };
 
 const ProfileSection: React.FC<{ onOpen: (s: Section) => void; activeDeliveries: number; onTrack: () => void }> = ({ onOpen, activeDeliveries, onTrack }) => {
-    const { currentUser, updateCustomerProfile, requestSignOut, support, openSupport } = useApp();
+    const { currentUser, updateCustomerProfile, requestSignOut, support, openSupport, inbox, setActiveTab } = useApp();
     const [editing, setEditing] = useState(false);
     const [name, setName] = useState(currentUser!.name);
     const [phone, setPhone] = useState(currentUser!.phone);
@@ -242,7 +243,7 @@ const ProfileSection: React.FC<{ onOpen: (s: Section) => void; activeDeliveries:
         {editing ? (
           <form onSubmit={save} className="p-4 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-3">
             <TextField label="Full name" icon={User} value={name} onChange={e => setName(e.target.value)} required />
-            <TextField label="Phone number" icon={Phone} type="tel" value={phone} onChange={e => setPhone(e.target.value)} required hint="Changing this also changes the number you log in with." />
+            <TextField label="Phone number" icon={Phone} type="tel" value={phone} onChange={e => setPhone(e.target.value)} required hint={isGeneratedLoginEmail(currentUser!.authEmail) ? 'Changing this also changes the number you log in with.' : undefined} />
             <TextField label="Contact email" icon={Mail} type="email" value={email} onChange={e => setEmail(e.target.value)} />
             {err && <FormMessage kind="error">{err}</FormMessage>}
             <div className="flex justify-end gap-2">
@@ -267,11 +268,15 @@ const ProfileSection: React.FC<{ onOpen: (s: Section) => void; activeDeliveries:
           </div>
         )}
 
+        <ConfirmEmailCard />
+
         <div className="space-y-2">
           {activeDeliveries > 0 && (
             <MenuButton icon={Bike} label={`Track live delivery (${activeDeliveries})`} onClick={onTrack} highlight />
           )}
           <MenuButton icon={Package} label="My orders" onClick={() => onOpen('orders')} />
+          <MenuButton icon={Bell} label={inbox.unreadNotifications > 0 ? `Notifications (${inbox.unreadNotifications} new)` : 'Notifications'} onClick={() => setActiveTab('notifications')} highlight={inbox.unreadNotifications > 0} />
+          <MenuButton icon={Megaphone} label={inbox.unreadAnnouncements > 0 ? `Announcements (${inbox.unreadAnnouncements} new)` : 'Announcements'} onClick={() => setActiveTab('announcements')} highlight={inbox.unreadAnnouncements > 0} />
           <MenuButton icon={Headset} label={support.unread > 0 ? `Help & Support (${support.unread} new)` : 'Help & Support'} onClick={() => openSupport()} highlight={support.unread > 0} />
           <MenuButton icon={MapPin} label="Delivery addresses" onClick={() => onOpen('addresses')} />
           <MenuButton icon={Settings} label="Settings & password" onClick={() => onOpen('settings')} />

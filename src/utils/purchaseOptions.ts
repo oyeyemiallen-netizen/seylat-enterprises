@@ -14,7 +14,7 @@ import { isWholesaleUnit } from './wholesaleUnits';
  */
 export const PORTIONS: readonly Portion[] = ['full', 'half', 'quarter'];
 export const PORTION_SIZE: Record<Portion, number> = { full: 1, half: 0.5, quarter: 0.25 };
-export const PORTION_NAMES: Record<Portion, string> = { full: 'Full', half: 'Half', quarter: 'Quarter' };
+export const PORTION_NAMES: Record<Portion, string> = { full: 'Whole', half: 'Half', quarter: 'Quarter' };
 
 type Line = Pick<CartItem, 'product' | 'quantity' | 'portion'>;
 
@@ -45,8 +45,8 @@ export const lineValue = (i: { product: { price: number }; quantity: number }) =
 /** Total of a product across lines, in full units. */
 export const unitsOf = (items: Line[], productId: string) => items.reduce((s, i) => (i.product.id === productId ? s + i.quantity : s), 0);
 
-/** Items for the cart badge: a part of a unit counts as one item. */
-export const itemCount = (items: Line[]) => items.reduce((s, i) => s + Math.ceil(i.quantity), 0);
+/** The exact amount in a cart or order, for badges and lists. Never rounded: half a carton shows as 0.5. */
+export const itemCount = (items: Line[]) => items.reduce((s, i) => s + i.quantity, 0);
 
 /** Stock is kept to the nearest quarter unit. */
 export const toQuarter = (n: number) => Math.round(n * 4) / 4;
@@ -65,11 +65,11 @@ export const portionLabel = (portion: Portion, unit: string | undefined) => `${P
 /** An amount in full units: "0.5 carton", "2 cartons". */
 export const unitsLabel = (n: number, unit: string | undefined) => `${formatUnits(n)} ${plural(unitWord(unit), n)}`;
 
-/** Exactly what was bought: "Half bag", "Quarter bag", "1.5 bags", "2 cartons", or "2 full cartons" when it is also sold in parts. */
+/** Exactly what was bought: "Half bag", "Quarter bag", "1.5 bags", "2 cartons", or "2 whole cartons" when it is also sold in parts. */
 export function quantityLabel(i: { product: Pick<Product, 'purchaseOptions'> & { unit?: string }; quantity: number }): string {
   if (i.quantity === 0.5) return portionLabel('half', i.product.unit);
   if (i.quantity === 0.25) return portionLabel('quarter', i.product.unit);
-  const full = Number.isInteger(i.quantity) && soldInParts(i.product) ? 'full ' : '';
+  const full = Number.isInteger(i.quantity) && soldInParts(i.product) ? 'whole ' : '';
   return `${formatUnits(i.quantity)} ${full}${plural(unitWord(i.product.unit), i.quantity)}`;
 }
 
@@ -119,6 +119,12 @@ export function parseQuantity(text: string): number {
 /** The largest option a product offers that makes up an amount exactly: 0.5 → half, 1.5 → halves. */
 export const portionForUnits = (p: { purchaseOptions?: PurchaseOptions }, units: number): Portion | undefined =>
   units > 0 ? enabledPortions(p).find(x => Number.isInteger(units / PORTION_SIZE[x])) : undefined;
+
+/** The amounts offered as buttons, smallest first: ¼, ½, ¾ and 1, as far as the product is sold that way. */
+export const QUICK_LABELS: Record<number, string> = { 0.25: '¼', 0.5: '½', 0.75: '¾', 1: '1' };
+export const quickAmounts = (p: { purchaseOptions?: PurchaseOptions }) => [0.25, 0.5, 0.75, 1].filter(n => portionForUnits(p, n));
+/** "¼ · ½ · ¾ · 1" */
+export const quickText = (p: { purchaseOptions?: PurchaseOptions }) => quickAmounts(p).map(n => QUICK_LABELS[n]).join(' · ');
 
 /** Why an amount cannot be bought, e.g. "Milo is sold in full cartons only." */
 export const cannotDivideText = (p: Pick<Product, 'name' | 'unit' | 'purchaseOptions'>) => {

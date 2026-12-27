@@ -52,6 +52,14 @@ export const ConfirmPaymentButton: React.FC<{ order: Order; compact?: boolean }>
     : null;
   const bank = bankDetails(storeProfile);
 
+  // Filled in as the order stands now: the invoice may have been sent or corrected since this page opened.
+  const start = () => {
+    setAmount(String(balance));
+    setMethod(order.paymentSubmission?.method ?? order.paymentMethod);
+    setReference(order.paymentSubmission?.reference ?? '');
+    setOpen(true);
+  };
+
   const confirm = async () => {
     if (!actor || problem) return;
     setBusy(true);
@@ -68,11 +76,11 @@ export const ConfirmPaymentButton: React.FC<{ order: Order; compact?: boolean }>
   return (
     <>
       {compact ? (
-        <Btn small tone="primary" onClick={() => setOpen(true)}><ShieldCheck className="w-3.5 h-3.5" /> Confirm Payment</Btn>
+        <Btn small tone="primary" onClick={start}><ShieldCheck className="w-3.5 h-3.5" /> Confirm Payment</Btn>
       ) : (
         <button
           type="button"
-          onClick={() => setOpen(true)}
+          onClick={start}
           className="w-full min-h-[48px] px-4 rounded-2xl bg-emerald-700 hover:bg-emerald-800 text-white text-sm font-extrabold tracking-wide flex items-center justify-center gap-2 shadow-sm"
         >
           <ShieldCheck className="w-5 h-5" /> CONFIRM PAYMENT · {formatMoney(balance, sym)}

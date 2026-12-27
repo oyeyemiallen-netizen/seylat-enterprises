@@ -14,7 +14,7 @@ const TABS: { id: BottomTab; label: string; icon: LucideIcon }[] = [
 
 /** Screens opened from inside a tab keep their parent tab highlighted. */
 const highlightedTabFor = (tab: AppTab): BottomTab | null => {
-  if (tab === 'tracking' || tab === 'support') return 'account';
+  if (tab === 'tracking' || tab === 'support' || tab === 'announcements' || tab === 'notifications') return 'account';
   return tab;
 };
 

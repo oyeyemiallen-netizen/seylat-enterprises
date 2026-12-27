@@ -22,6 +22,8 @@ import {
   PiggyBank,
   BadgePercent,
   MessagesSquare,
+  Megaphone,
+  Send,
   LucideIcon,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
@@ -42,6 +44,7 @@ import { isPaymentNotification, PaymentNotificationsSection } from './sections/P
 import { formatMoney } from '../../utils/format';
 import { playAlertSound } from '../../utils/alertSound';
 import { MessagesSection } from './sections/MessagesSection';
+import { OutboxSection } from './sections/OutboxSection';
 import { NoAccess } from './sections/ui';
 import { StatsGate, StatsUnlockedBar } from './sections/StatsLock';
 
@@ -60,6 +63,8 @@ export type AdminSection =
   | 'inventory'
   | 'customers'
   | 'messages'
+  | 'announcements'
+  | 'notifications'
   | 'homepage'
   | 'reports'
   | 'access'
@@ -97,6 +102,8 @@ const NAV: NavItem[] = [
   { id: 'customers', label: 'Customer Management', icon: Users, needs: ['customers'] },
   { id: 'discounts', label: 'Discounts', icon: BadgePercent, needs: ['discounts'], parent: 'customers' },
   { id: 'messages', label: 'Customer Messages', icon: MessagesSquare, needs: ['support'] },
+  { id: 'announcements', label: 'Announcements', icon: Megaphone, needs: ['announcements'] },
+  { id: 'notifications', label: 'Customer Notifications', icon: Send, needs: ['announcements'] },
   { id: 'homepage', label: 'Homepage Management', icon: LayoutTemplate, needs: ['products'] },
   { id: 'access', label: 'User & Access Management', icon: UserCog, needs: [], ownerOnly: true },
   { id: 'reports', label: 'Sales & Reports', icon: BarChart3, needs: ['reports'] },
@@ -185,6 +192,19 @@ export const AdminDashboard: React.FC = () => {
     document.getElementById('admin-main')?.scrollTo({ top: 0 });
   };
 
+  // An alert was tapped while the dashboard was already open.
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type !== 'seylat-open') return;
+      const url = new URL(String(e.data.url), window.location.origin);
+      const s = url.pathname.startsWith('/admin') ? url.searchParams.get('section') : null;
+      if (s && NAV.some(n => n.id === s)) go(s as AdminSection);
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage);
+  }, []);
+
   const openOrder = orders.find(o => o.id === openOrderId);
   const orderView = ORDER_VIEWS[section];
 
@@ -206,6 +226,8 @@ export const AdminDashboard: React.FC = () => {
     <CustomersSection openOrder={setOpenOrderId} />
   ) : section === 'messages' ? (
     <MessagesSection />
+  ) : section === 'announcements' || section === 'notifications' ? (
+    <OutboxSection key={section} channel={section} />
   ) : section === 'homepage' ? (
     <HomepageSection />
   ) : section === 'reports' ? (

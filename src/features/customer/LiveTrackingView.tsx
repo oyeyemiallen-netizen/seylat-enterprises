@@ -11,6 +11,7 @@ import {
   statusReachedAt,
 } from '../../utils/format';
 import { OrderPaymentPanel, OrderUpdates } from './OrderPaymentPanel';
+import { AlertsCard } from '../inbox/AlertsCard';
 import { orderRef } from '../../services/support';
 import { itemLabel, lineValue } from '../../utils/purchaseOptions';
 import { orderLevelLines, orderLineLabel, productDiscount } from '../../utils/discounts';
@@ -170,6 +171,7 @@ export const LiveTrackingView: React.FC = () => {
 
         <OrderPaymentPanel order={order} />
         <OrderUpdates order={order} />
+        <AlertsCard invite about="this order, payments and replies" />
         <button onClick={() => openSupport({ order: orderRef(order) })} className="w-full min-h-[46px] rounded-2xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-emerald-950 text-xs font-bold flex items-center justify-center gap-2">
           <Headset className="w-4 h-4 text-emerald-700" /> Ask customer care about this order
         </button>

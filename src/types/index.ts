@@ -138,8 +138,8 @@ export type UserRole = 'customer' | 'admin' | 'owner';
 export type AccountStatus = 'active' | 'deactivated';
 
 /** Areas of the admin dashboard an owner can grant to an admin. */
-export type AdminPermission = 'orders' | 'payments' | 'discounts' | 'products' | 'inventory' | 'customers' | 'reports' | 'support';
-export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = ['orders', 'payments', 'discounts', 'products', 'inventory', 'customers', 'reports', 'support'];
+export type AdminPermission = 'orders' | 'payments' | 'discounts' | 'products' | 'inventory' | 'customers' | 'reports' | 'support' | 'announcements';
+export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = ['orders', 'payments', 'discounts', 'products', 'inventory', 'customers', 'reports', 'support', 'announcements'];
 
 /**
  * Job roles for staff (stored as role 'admin' plus staffRole). Each role is a preset of permissions;
@@ -159,9 +159,10 @@ export const staffRoleLabel = (p: Pick<UserProfile, 'role' | 'staffRole'>) =>
   : p.role === 'customer' ? 'Customer'
   : STAFF_ROLES.find(r => r.id === p.staffRole)?.label ?? 'Admin (custom access)';
 
-/** Matches a set of permissions to a preset role, or "custom". Answering customer messages can be added to any role. */
+/** Matches a set of permissions to a preset role, or "custom". Messaging and announcing to customers can be added to any role. */
 export const roleForPermissions = (perms: AdminPermission[]): StaffRole => {
-  const job = perms.filter(p => p !== 'support');
+  const extras: AdminPermission[] = ['support', 'announcements'];
+  const job = perms.filter(p => !extras.includes(p));
   const wanted = job.length ? job : perms;
   return STAFF_ROLES.find(r => r.permissions.length === wanted.length && r.permissions.every(p => wanted.includes(p)))?.id ?? 'custom';
 };
@@ -267,6 +268,8 @@ export interface Order {
   transportFeeSetAt?: string;
   transportFeeSetBy?: string;
   transportFeeSetByName?: string;
+  /** Differences from the catalogue that staff read and agreed to when they sent the invoice. */
+  differencesAccepted?: { items: string[]; by: string; byName: string; at: string };
   /** When the invoice (with the final amount) was issued to the customer. */
   invoiceIssuedAt?: string;
   /** What the customer reported after paying. Never confirms payment by itself. */
@@ -578,4 +581,50 @@ export interface SupportMessage {
   order?: SupportOrderRef;
   /** Not yet confirmed by the server. */
   pending: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Announcements and notifications
+// ---------------------------------------------------------------------------
+
+/** The two customer inboxes. Support conversations are separate (see Conversation). */
+export type InboxChannel = 'announcements' | 'notifications';
+export type AnnouncementKind = 'new_product' | 'promotion' | 'discount' | 'price_change' | 'update';
+/** Notifications the app writes by itself when an order or payment changes. */
+export type OrderNoticeKind =
+  | 'order_placed' | 'awaiting_payment' | 'payment_confirmed' | 'payment_partial' | 'payment_rejected' | 'payment_refunded'
+  | 'processing' | 'ready' | 'out_for_delivery' | 'delivered' | 'cancelled' | 'order_updated';
+/** 'custom' is a notification staff wrote themselves. */
+export type NoticeKind = OrderNoticeKind | 'custom';
+
+/** One announcement or notification as a customer sees it. */
+export interface InboxItem {
+  id: string;
+  channel: InboxChannel;
+  /** everyone: one shared record for all customers. me: written for this customer only. */
+  scope: 'everyone' | 'me';
+  kind: AnnouncementKind | NoticeKind;
+  title: string;
+  body: string;
+  products?: SupportProductRef[];
+  orderId?: string;
+  orderNumber?: string;
+  at: number;
+  read: boolean;
+}
+
+/** What staff sent by hand, at sentMessages/{id}. Staff only, and permanent. */
+export interface SentMessage {
+  id: string;
+  channel: InboxChannel;
+  kind: AnnouncementKind | 'custom';
+  audience: 'all' | 'selected';
+  title: string;
+  body: string;
+  products?: SupportProductRef[];
+  recipientIds?: string[];
+  recipientNames?: string[];
+  by: string;
+  byName: string;
+  at: number;
 }

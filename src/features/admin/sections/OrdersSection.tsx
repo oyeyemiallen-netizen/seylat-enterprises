@@ -27,6 +27,7 @@ import { OrderDiscountEditor } from './OrderDiscountEditor';
 import { ConfirmPaymentButton, PaymentConfirmedLabel } from './ConfirmPaymentButton';
 import { formatUnits, itemCount, itemLabel, lineValue, portionOf, quantityLabel } from '../../../utils/purchaseOptions';
 import { discountEditable, orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../../utils/discounts';
+import { checkOrder } from '../../../utils/orderCheck';
 import { OrderEditor } from './OrderEditor';
 import { useOrderEdits } from './useAdminData';
 import { OrderEditRecord, OrderSnapshot } from '../../../types';
@@ -135,7 +136,7 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
                     <p className="text-xs font-semibold text-slate-800 truncate">{o.customerName}</p>
                     <p className="text-[11px] text-slate-500 truncate">{o.customerPhone}</p>
                   </div>
-                  <p className="text-xs text-slate-600">{itemCount(o.items)} {itemCount(o.items) === 1 ? 'item' : 'items'} · <span className="font-bold text-slate-900 tabular-nums">{formatMoney(o.total, sym)}</span></p>
+                  <p className="text-xs text-slate-600">{formatUnits(itemCount(o.items))} {itemCount(o.items) <= 1 ? 'item' : 'items'} · <span className="font-bold text-slate-900 tabular-nums">{formatMoney(o.total, sym)}</span></p>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <StatusBadge status={o.status} />
                     <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${PAYMENT_STATUS_STYLES[o.paymentStatus]}`}>{PAYMENT_STATUS_LABELS[o.paymentStatus]}</span>
@@ -203,6 +204,13 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
       })
     : [];
 
+  // Prices, names and amounts that differ from the shop. Staff must agree to them before the invoice goes out.
+  const check = order.status === 'awaiting_transport_fee' && !order.stockDeducted
+    ? checkOrder(order, [...allProducts, ...mergedProducts])
+    : { invalid: [], review: [] };
+  const [agreedTo, setAgreedTo] = useState('');
+  const agreed = check.review.length === 0 || agreedTo === check.review.join('|');
+
   return (
     <Modal title={`Order ${order.orderNumber}`} onClose={onClose} wide>
       <div className="space-y-4">
@@ -225,6 +233,24 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
             {shortages.length > 0 && (
               <p className="text-xs text-rose-800 flex gap-1.5"><AlertTriangle className="w-4 h-4 shrink-0" /> Not enough stock for: {shortages.map(s => s.product.name).join(', ')}. Restock first or cancel the order.</p>
             )}
+            {check.invalid.length > 0 && (
+              <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 space-y-1">
+                <p className="font-bold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 shrink-0" /> This order cannot be invoiced</p>
+                {check.invalid.map(t => <p key={t}>{t}</p>)}
+                <p>It did not come from a normal checkout. Reject it, or correct it with Edit Order.</p>
+              </div>
+            )}
+            {check.review.length > 0 && (
+              <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 space-y-1.5">
+                <p className="font-bold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 shrink-0" /> This order is different from your shop</p>
+                <ul className="list-disc pl-5 space-y-0.5">{check.review.map(t => <li key={t}>{t}</li>)}</ul>
+                <p>This is normal if you changed the product after the order, or agreed a special price. If not, reject the order.</p>
+                <label className="flex items-start gap-2 font-semibold pt-1">
+                  <input type="checkbox" checked={agreed} onChange={e => setAgreedTo(e.target.checked ? check.review.join('|') : '')} className="mt-0.5" />
+                  <span>I have checked this. Send the invoice as ordered.</span>
+                </label>
+              </div>
+            )}
             <div className="flex flex-wrap items-end gap-2">
               <label className="text-xs">
                 <span className="block font-semibold text-slate-700 mb-1">Transportation cost ({sym})</span>
@@ -235,7 +261,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <Btn tone="primary" disabled={busy !== null || !feeValid || shortages.length > 0} onClick={() => run('fee', () => ops.setTransportFee(order.id, feeValue, actor!), order.status === 'awaiting_transport_fee' ? `Invoice issued for ${order.orderNumber}; the customer can now pay` : 'Transportation cost updated; the invoice shows the new total')}>
+              <Btn tone="primary" disabled={busy !== null || !feeValid || shortages.length > 0 || check.invalid.length > 0 || !agreed} onClick={() => run('fee', () => ops.setTransportFee(order.id, feeValue, actor!, check.review), order.status === 'awaiting_transport_fee' ? `Invoice issued for ${order.orderNumber}; the customer can now pay` : 'Transportation cost updated; the invoice shows the new total')}>
                 {busy === 'fee' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} {order.status === 'awaiting_transport_fee' ? 'Save & send invoice' : 'Update invoice'}
               </Btn>
               {order.status === 'awaiting_transport_fee' && (

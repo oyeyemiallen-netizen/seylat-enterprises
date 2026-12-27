@@ -25,6 +25,13 @@ export function receiptOf(m: Pick<SupportMessage, 'at' | 'pending'>, c: Conversa
   return read && read >= m.at ? 'read' : delivered && delivered >= m.at ? 'delivered' : 'sent';
 }
 
+/** Where an enquiry stands, for the customer: answered, or how far their last message has got. */
+export function enquiryStatus(c: Conversation): string {
+  if (c.lastFrom === 'staff') return 'Replied';
+  const got = receiptOf({ at: c.lastAt, pending: false }, c, 'customer');
+  return got === 'read' ? 'Read by customer care' : RECEIPT_LABELS[got];
+}
+
 export type InboxTab = 'new' | 'unread' | 'active' | 'replied' | 'resolved';
 export const INBOX_TABS: { id: InboxTab; label: string }[] = [
   { id: 'new', label: 'New' },

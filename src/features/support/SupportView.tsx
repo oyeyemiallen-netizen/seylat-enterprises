@@ -3,7 +3,7 @@ import { ArrowLeft, CheckCircle2, Headset, Loader2, MessageCirclePlus, MessagesS
 import { useApp } from '../../context/AppContext';
 import { Conversation, SupportOrderRef, SupportProductRef, SupportTopic } from '../../types';
 import { MAX_MESSAGE_LENGTH, newSupportId, orderRef, sendAsCustomer, startConversation } from '../../services/support';
-import { conversationTitle, shortWhen, SUPPORT_TOPICS } from '../../utils/support';
+import { conversationTitle, enquiryStatus, shortWhen, SUPPORT_TOPICS } from '../../utils/support';
 import { AttachmentCard, Composer, MessageThread } from './MessageThread';
 
 type Screen = { kind: 'list' } | { kind: 'new'; topic: SupportTopic; product?: SupportProductRef; order?: SupportOrderRef } | { kind: 'thread'; id: string };
@@ -94,6 +94,7 @@ export const SupportView: React.FC = () => {
                         <span className="text-[10px] font-extrabold bg-amber-400 text-emerald-950 rounded-full min-w-[18px] text-center px-1 py-0.5 tabular-nums shrink-0" aria-label={`${c.customerUnread} unread`}>{c.customerUnread}</span>
                       ) : c.status === 'resolved' ? <ResolvedChip /> : null}
                     </span>
+                    {c.status !== 'resolved' && <span className={`block mt-1 text-[11px] font-bold ${c.lastFrom === 'staff' ? 'text-emerald-700' : 'text-slate-500'}`}>{enquiryStatus(c)}</span>}
                   </span>
                 </button>
               </li>

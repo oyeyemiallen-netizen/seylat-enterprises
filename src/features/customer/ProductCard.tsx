@@ -5,7 +5,7 @@ import { Clock, PackageCheck } from 'lucide-react';
 import { AddToCartControl } from '../../components/AddToCartControl';
 import { ProductImage } from '../../components/ProductImage';
 import { isProductAvailable } from '../../utils/format';
-import { enabledPortions, formatUnits, PORTION_NAMES, soldInParts } from '../../utils/purchaseOptions';
+import { formatUnits, quickText, soldInParts } from '../../utils/purchaseOptions';
 import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 interface ProductCardProps {
@@ -109,7 +109,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
               per {wholesaleUnitOf(product).toLowerCase()}
             </span>
             {soldInParts(product) && (
-              <span className="text-[10px] font-bold text-amber-700 block">{enabledPortions(product).map(x => PORTION_NAMES[x]).join(' · ')}</span>
+              <span className="text-[10px] font-bold text-amber-700 block">{`Buy ${quickText(product)}`}</span>
             )}
           </div>
 

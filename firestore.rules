@@ -187,10 +187,14 @@ service cloud.firestore {
 
     // ---------------------------------------------------------------
     // Login aliases: lets people sign in with a phone number or admin username.
-    // Readable one at a time by key (never listable), so it cannot be used to dump accounts.
+    // Readable one at a time by key (never listable), so it cannot be used to dump accounts. A phone number
+    // whose account has a real email is refused, so a phone number never reveals someone's email.
     // ---------------------------------------------------------------
     match /loginAliases/{alias} {
-      allow get: if true;
+      allow get: if resource == null
+        || resource.data.type == 'username'
+        || resource.data.authEmail.matches('^p[0-9]+@phone[.]seylat[.]app$')
+        || (signedIn() && resource.data.uid == uid());
       allow list: if false;
       allow create: if signedIn()
         && incoming().keys().hasOnly(['uid', 'authEmail', 'type'])
@@ -377,7 +381,8 @@ service cloud.firestore {
         && !incoming().keys().hasAny(['receiptNumber', 'paidAt', 'paymentConfirmedBy', 'paymentConfirmedAt', 'paymentSubmission'])
         // Extra charges, staff authorship and edit counters are written by staff only.
         && !incoming().keys().hasAny(['extraCharges', 'charges', 'source', 'createdByStaff', 'guestCustomer',
-                                      'editCount', 'lastEditAt', 'lastEditBy', 'lastEditByName'])
+                                      'editCount', 'lastEditAt', 'lastEditBy', 'lastEditByName', 'stockRestored',
+                                      'invoiceIssuedAt', 'transportFeeSetAt', 'transportFeeSetBy', 'differencesAccepted'])
         && incoming().stockDeducted == false
         && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 60
         && incoming().subtotal is number && incoming().subtotal > 0
@@ -780,6 +785,143 @@ service cloud.firestore {
       }
     }
 
+    // ---------------------------------------------------------------
+    // Announcements and notifications. Staff with the 'announcements' permission send them; every send is
+    // recorded for good in sentMessages. Something for everyone is one shared record in announcements or
+    // notifications. Something for chosen customers is a private copy under each of them, so nobody can see
+    // what another customer was sent. Order and payment notifications are private copies too, written by
+    // whoever made the change, and must match the order they are about.
+    // ---------------------------------------------------------------
+    function sentPath(id) {
+      return /databases/$(database)/documents/sentMessages/$(id);
+    }
+
+    function ownInbox(userId) {
+      return signedIn() && uid() == userId;
+    }
+
+    match /sentMessages/{sentId} {
+      allow get, list: if can('announcements');
+      allow create: if isValidId(sentId) && can('announcements')
+        && incoming().keys().hasOnly(['id', 'channel', 'kind', 'audience', 'title', 'body', 'products',
+                                      'recipientIds', 'recipientNames', 'by', 'byName', 'at'])
+        && incoming().id == sentId && incoming().at == request.time
+        && incoming().by == uid() && incoming().byName == me().name
+        && ((incoming().channel == 'announcements'
+              && incoming().kind in ['new_product', 'promotion', 'discount', 'price_change', 'update'])
+            || (incoming().channel == 'notifications' && incoming().kind == 'custom'))
+        && isNonEmptyString(incoming().title, 100) && isNonEmptyString(incoming().body, 2000)
+        && incoming().get('products', []) is list && incoming().get('products', []).size() <= 6
+        && ((incoming().audience == 'all'
+              && !incoming().keys().hasAny(['recipientIds', 'recipientNames'])
+              && existsAfter(/databases/$(database)/documents/$(incoming().channel)/$(sentId)))
+            // Choosing customers means seeing who they are, so that needs the customers permission as well.
+            || (incoming().audience == 'selected' && can('customers')
+              && incoming().recipientIds is list && incoming().recipientNames is list
+              && incoming().recipientIds.size() > 0 && incoming().recipientIds.size() <= 200
+              && incoming().recipientNames.size() == incoming().recipientIds.size()));
+      allow update, delete: if false;
+    }
+
+    // What the customer sees is exactly what was recorded as sent, by the same person.
+    function matchesSent(channel, id, audience) {
+      let sent = getAfter(sentPath(id)).data;
+      return can('announcements')
+        && incoming().keys().hasOnly(['id', 'kind', 'title', 'body', 'products', 'at'])
+        && incoming().id == id && incoming().at == request.time
+        && sent.by == uid() && sent.channel == channel && sent.audience == audience
+        && incoming().kind == sent.kind && incoming().title == sent.title && incoming().body == sent.body
+        && incoming().get('products', []) == sent.get('products', []);
+    }
+
+    match /announcements/{messageId} {
+      allow get, list: if isCustomer() || can('announcements');
+      allow create: if isValidId(messageId) && matchesSent('announcements', messageId, 'all');
+      allow update, delete: if false;
+    }
+
+    match /notifications/{messageId} {
+      allow get, list: if isCustomer() || can('announcements');
+      allow create: if isValidId(messageId) && matchesSent('notifications', messageId, 'all');
+      allow update, delete: if false;
+    }
+
+    // The order really is in the state the notification describes.
+    function noticeIsTrue(kind, order) {
+      return (kind == 'order_placed' && order.status in ['awaiting_transport_fee', 'awaiting_payment'])
+        || (kind == 'awaiting_payment' && order.status == 'awaiting_payment')
+        || (kind == 'payment_confirmed' && order.paymentStatus == 'paid')
+        || (kind == 'payment_partial' && order.paymentStatus == 'partial')
+        || (kind == 'payment_rejected' && order.paymentStatus in ['rejected', 'partial'])
+        || (kind == 'payment_refunded' && order.paymentStatus == 'refunded')
+        || (kind in ['processing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'] && order.status == kind)
+        || kind == 'order_updated';
+    }
+
+    function isOrderNotice(userId, noticeId) {
+      let order = get(/databases/$(database)/documents/orders/$(incoming().orderId)).data;
+      return incoming().keys().hasOnly(['id', 'kind', 'title', 'body', 'orderId', 'orderNumber', 'at'])
+        && incoming().id == noticeId && incoming().at == request.time
+        && isNonEmptyString(incoming().title, 100) && isNonEmptyString(incoming().body, 2000)
+        && order.customerId == userId && order.orderNumber == incoming().orderNumber
+        && noticeIsTrue(incoming().kind, order)
+        && ((isCustomer() && uid() == userId && incoming().kind == 'order_placed')
+            || can('orders') || can('payments') || can('discounts'));
+    }
+
+    // Marking as read is the only change a customer can make.
+    function marksRead() {
+      return changesOnly(['readAt']) && incoming().readAt == request.time;
+    }
+
+    match /users/{userId}/announcements/{messageId} {
+      allow get: if ownInbox(userId) || can('announcements');
+      allow list: if ownInbox(userId);
+      allow create: if isValidId(messageId) && matchesSent('announcements', messageId, 'selected')
+        && userId in getAfter(sentPath(messageId)).data.recipientIds;
+      allow update: if ownInbox(userId) && marksRead();
+      allow delete: if false;
+    }
+
+    match /users/{userId}/notifications/{messageId} {
+      // Staff can check a copy they sent themselves, not the customer's order notifications.
+      allow get: if ownInbox(userId)
+        || (can('announcements') && (resource == null || resource.data.kind == 'custom'));
+      allow list: if ownInbox(userId);
+      allow create: if isValidId(messageId) && ('orderId' in incoming()
+        ? isOrderNotice(userId, messageId)
+        : (matchesSent('notifications', messageId, 'selected')
+            && userId in getAfter(sentPath(messageId)).data.recipientIds));
+      allow update: if ownInbox(userId) && marksRead();
+      allow delete: if false;
+    }
+
+    // Which of the shared announcements and notifications this customer has read.
+    match /users/{userId}/state/inbox {
+      allow get: if ownInbox(userId);
+      allow create, update: if ownInbox(userId)
+        && incoming().keys().hasOnly(['readIds', 'at'])
+        && incoming().readIds is list && incoming().readIds.size() <= 400
+        && incoming().at == request.time;
+      allow delete: if false;
+    }
+
+    // Devices that asked for alerts. Nobody can read these from an app: only the server that sends the alerts
+    // can. The id is worked out from the device's secret token, so a record can only be claimed by the device
+    // itself, and signing in on it as someone else moves it to them.
+    match /pushTokens/{tokenId} {
+      allow get, list: if false;
+      allow create, update: if isActive()
+        && incoming().keys().hasOnly(['uid', 'token', 'side', 'device', 'at'])
+        && incoming().uid == uid()
+        && isNonEmptyString(incoming().token, 4096)
+        && tokenId == hashing.sha256(incoming().token).toHexString().lower()
+        && incoming().side == (me().role == 'customer' ? 'customer' : 'staff')
+        && incoming().device is string && incoming().device.size() <= 80
+        && incoming().at == request.time;
+      allow delete: if signedIn() && existing().uid == uid();
+    }
+
     // Each bank / POS reference can be confirmed once only, so one transfer is never counted twice.
     match /paymentRefs/{refKey} {
       allow get: if can('payments');
@@ -795,6 +937,9 @@ service cloud.firestore {
         && incoming().customerId == uid()
         && incoming().contentType in ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
         && incoming().dataUrl is string && incoming().dataUrl.size() < 900000
+        // The file must be what it says it is, not a web page or program with a photo's label.
+        && incoming().dataUrl.split(',')[0] == 'data:' + incoming().contentType + ';base64'
+        && incoming().fileName is string && incoming().fileName.size() <= 120
         && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == uid();
       allow update, delete: if false;
     }

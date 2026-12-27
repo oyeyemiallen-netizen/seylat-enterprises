@@ -7,6 +7,7 @@ import { conversationTitle, INBOX_TABS, inInboxTab, InboxTab, shortWhen, topicLa
 import { formatUnits } from '../../../utils/purchaseOptions';
 import { formatMoney } from '../../../utils/format';
 import { wholesaleUnitOf } from '../../../utils/wholesaleUnits';
+import { AlertsCard } from '../../inbox/AlertsCard';
 import { AttachmentCard, Composer, MessageThread } from '../../support/MessageThread';
 import { Btn, EmptyState, SearchInput, SectionHeader } from './ui';
 
@@ -53,6 +54,7 @@ export const MessagesSection: React.FC = () => {
     <div>
       <div className={selectedId ? 'hidden lg:block' : ''}>
         <SectionHeader title="Customer messages" subtitle="Enquiries from the shop. Replies reach the customer in the app. This list updates by itself." />
+        <div className="mb-4 empty:hidden"><AlertsCard invite about="new customer messages" /></div>
       </div>
       <div className="grid lg:grid-cols-[340px_1fr] gap-4 items-start">
         <div className={selectedId ? 'hidden lg:block' : ''}>

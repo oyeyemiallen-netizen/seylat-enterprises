@@ -14,6 +14,7 @@ import {
 } from 'firebase/auth';
 import { addDoc, collection, doc, getDoc, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { auth, db, googleProvider, getStaffCreationAuth } from './firebase';
+import { releaseDevice } from './push';
 import { AccountStatus, AdminPermission, DeliveryAddress, LoginActivity, StaffRole, UserProfile, UserRole } from '../types';
 import { isLikelyEmail, normalizePhone, nowIso } from '../utils/format';
 
@@ -32,6 +33,21 @@ export const MIN_PASSWORD_LENGTH = 8;
 
 export class AuthFlowError extends Error {}
 
+/**
+ * Looks up a phone number or username. The database only shows the sign-in email of phone-only accounts
+ * (a made-up address) and staff usernames; for a phone number that belongs to an account with a real email it
+ * refuses, so nobody can turn a phone number into someone's email.
+ */
+async function readAlias(key: string): Promise<{ taken: boolean; authEmail?: string }> {
+  try {
+    const snap = await getDoc(doc(db, 'loginAliases', key));
+    return snap.exists() ? { taken: true, authEmail: (snap.data() as { authEmail: string }).authEmail } : { taken: false };
+  } catch (err) {
+    if ((err as { code?: string })?.code === 'permission-denied') return { taken: true };
+    throw err;
+  }
+}
+
 /** Finds the Firebase sign-in email for whatever the person typed: an email, a phone number or a username. */
 async function resolveLoginEmail(identifier: string): Promise<string> {
   const value = identifier.trim();
@@ -39,13 +55,14 @@ async function resolveLoginEmail(identifier: string): Promise<string> {
 
   const digits = normalizePhone(value);
   const key = digits.length >= 7 ? phoneAliasKey(value) : usernameAliasKey(value);
-  const alias = await getDoc(doc(db, 'loginAliases', key));
-  if (!alias.exists()) {
+  const alias = await readAlias(key);
+  if (!alias.taken) {
     throw new AuthFlowError(
       digits.length >= 7 ? 'No account uses this phone number.' : 'No account uses this username.'
     );
   }
-  return (alias.data() as { authEmail: string }).authEmail;
+  if (!alias.authEmail) throw new AuthFlowError('This phone number has an email on its account. Please use that email instead of the phone number.');
+  return alias.authEmail;
 }
 
 export async function fetchProfile(uid: string): Promise<UserProfile | null> {
@@ -82,7 +99,7 @@ export async function registerCustomer(input: CustomerRegistration): Promise<Use
   if (email && !isLikelyEmail(email)) throw new AuthFlowError('That email address is not valid.');
 
   const aliasRef = doc(db, 'loginAliases', phoneAliasKey(input.phone));
-  if ((await getDoc(aliasRef)).exists()) {
+  if ((await readAlias(aliasRef.id)).taken) {
     throw new AuthFlowError('An account with this phone number already exists. Try logging in instead.');
   }
 
@@ -131,6 +148,18 @@ export async function registerCustomer(input: CustomerRegistration): Promise<Use
   updateAuthProfile(user, { displayName: profile.name }).catch(() => {});
   if (email) sendEmailVerification(user).catch(() => {});
   return profile;
+}
+
+/** The signed-in person's email if they log in with it and have not confirmed it yet; otherwise null. */
+export async function emailNeedsConfirming(): Promise<string | null> {
+  const user = auth.currentUser;
+  if (!user?.email || user.emailVerified || isGeneratedLoginEmail(user.email)) return null;
+  await user.reload().catch(() => {}); // they may have opened the link since signing in
+  return user.emailVerified ? null : user.email;
+}
+
+export async function sendEmailConfirmation(): Promise<void> {
+  if (auth.currentUser) await sendEmailVerification(auth.currentUser);
 }
 
 /** Sends a reset link. Phone-only accounts have no mailbox, so they are told to contact the store. */
@@ -249,7 +278,7 @@ export async function createStaffAccount(input: NewStaffAccount, ownerUid: strin
   if (username && !/^[a-z0-9._-]{3,30}$/.test(username)) {
     throw new AuthFlowError('Username can use 3–30 letters, numbers, dots, dashes or underscores.');
   }
-  if (username && (await getDoc(doc(db, 'loginAliases', usernameAliasKey(username)))).exists()) {
+  if (username && (await readAlias(usernameAliasKey(username))).taken) {
     throw new AuthFlowError('That username is already taken.');
   }
 
@@ -308,7 +337,7 @@ export async function removeStaffAccess(staff: Pick<UserProfile, 'id' | 'usernam
 export async function movePhoneAlias(oldPhone: string, newPhone: string, uid: string, authEmail: string) {
   if (normalizePhone(oldPhone) === normalizePhone(newPhone)) return;
   const newRef = doc(db, 'loginAliases', phoneAliasKey(newPhone));
-  if ((await getDoc(newRef)).exists()) {
+  if ((await readAlias(newRef.id)).taken) {
     throw new AuthFlowError('Another account already uses this phone number.');
   }
   await setDoc(newRef, { uid, authEmail, type: 'phone' });
@@ -319,4 +348,8 @@ export async function movePhoneAlias(oldPhone: string, newPhone: string, uid: st
 
 export const isStaffRole = (role?: UserRole | null) => role === 'admin' || role === 'owner';
 
-export const signOutEverywhere = () => signOut(auth);
+/** Signs out, after taking this device off the person's alerts so the next person here never sees them. */
+export const signOutEverywhere = async () => {
+  await releaseDevice();
+  await signOut(auth);
+};

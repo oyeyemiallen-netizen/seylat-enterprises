@@ -3,7 +3,7 @@ import { Search, X, Loader2, ArrowLeft, Plus, Minus, PackageCheck, SearchX } fro
 import { Product } from '../../types';
 import { useApp } from '../../context/AppContext';
 import { isLowStock, isProductAvailable } from '../../utils/format';
-import { enabledPortions, formatUnits, PORTION_NAMES, soldInParts } from '../../utils/purchaseOptions';
+import { formatUnits, quickText, soldInParts } from '../../utils/purchaseOptions';
 import { AddToCartControl } from '../../components/AddToCartControl';
 import { searchProducts } from './productSearch';
 import { QuantityInput } from '../../components/QuantityInput';
@@ -210,7 +210,7 @@ const SearchResultRow: React.FC<{ product: Product; onOpen: () => void }> = ({ p
             >
               {!available ? 'Out of stock' : low ? `Only ${formatUnits(product.stockCount)} left` : 'In stock'}
             </span>
-            {soldInParts(product) && <span className="text-[11px] font-bold text-amber-700">{enabledPortions(product).map(x => PORTION_NAMES[x]).join(' · ')}</span>}
+            {soldInParts(product) && <span className="text-[11px] font-bold text-amber-700">{`Buy ${quickText(product)}`}</span>}
           </div>
         </div>
 

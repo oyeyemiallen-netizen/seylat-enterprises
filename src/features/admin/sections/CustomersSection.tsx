@@ -104,7 +104,7 @@ const CustomerDetail: React.FC<{ customer: UserProfile; onClose: () => void; ope
           <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
             <p className="flex items-center gap-1.5"><Phone className="w-3.5 h-3.5 text-emerald-700" /> <a href={`tel:${customer.phone}`} className="font-semibold">{customer.phone}</a></p>
             <p className="flex items-center gap-1.5"><Mail className="w-3.5 h-3.5 text-emerald-700" /> {customer.email || 'No email'}</p>
-            <p className="text-slate-500">Logs in with {isGeneratedLoginEmail(customer.authEmail) ? 'phone number' : 'phone number or email'} · Joined {formatDate(customer.createdAt)}</p>
+            <p className="text-slate-500">Logs in with {isGeneratedLoginEmail(customer.authEmail) ? 'phone number' : 'email'} · Joined {formatDate(customer.createdAt)}</p>
             <p className={`font-bold ${deactivated ? 'text-rose-700' : 'text-emerald-700'}`}>{deactivated ? 'Account deactivated' : 'Account active'}</p>
           </div>
           <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">

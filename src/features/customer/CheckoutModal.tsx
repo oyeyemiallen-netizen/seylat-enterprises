@@ -1,15 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { itemLabel, lineKey, lineValue } from '../../utils/purchaseOptions';
+import { lineKey, lineValue, quantityLabel, unitWord } from '../../utils/purchaseOptions';
 import { useApp } from '../../context/AppContext';
 import { DeliveryAddress, PaymentMethod } from '../../types';
 import { X, CreditCard, Banknote, Landmark, User, AlertTriangle, MapPin, Pencil, Plus, Star, Phone, Mail, Check } from 'lucide-react';
-import { findCartProblems, readCustomerLimits } from '../../services/operations';
+import { findCartProblems } from '../../services/operations';
 import { addressLine, normalizePhone } from '../../utils/format';
-import { accountDiscountLine, orderLineLabel } from '../../utils/discounts';
+import { cartTotals } from '../../utils/cart';
+import { OrderSummaryRows } from './OrderSummaryRows';
+import { useCustomerLimits } from './useCustomerLimits';
 import { AddressFields, AddressForm, addressFromFields, addressProblem, emptyAddressFields, fieldsFromAddress } from './AddressForm';
 
 interface CheckoutModalProps {
-  tipAmount: number;
   onClose: () => void;
 }
 
@@ -20,11 +21,10 @@ const MAX_SAVED = 20;
  * Checkout for registered customers. Name, phone and email come from the account and are never asked
  * for again; the customer only picks or enters where the order should go.
  */
-export const CheckoutModal: React.FC<CheckoutModalProps> = ({ tipAmount, onClose }) => {
+export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose }) => {
   const {
     cart,
     allProducts,
-    cartSubtotal,
     storeProfile,
     placeOrder,
     currentUser,
@@ -66,20 +66,11 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ tipAmount, onClose
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('bank_transfer');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  // The customer's own quotas (special arrangement) replace products' normal max per order.
-  const [limits, setLimits] = useState<Map<string, number> | undefined>(undefined);
-  useEffect(() => {
-    if (!currentUser?.id) return;
-    let live = true;
-    readCustomerLimits(currentUser.id).then(m => { if (live) setLimits(m); });
-    return () => { live = false; };
-  }, [currentUser?.id]);
+  const limits = useCustomerLimits(currentUser?.id);
   const stockProblems = findCartProblems(cart, allProducts, limits);
 
-  // The transportation cost is set by staff after reviewing the address, then sent on the invoice.
-  // The customer's own account discount (set by SEYLAT staff), applied automatically to the products.
-  const accountDiscount = accountDiscountLine(myDiscount, Math.round(cartSubtotal));
-  const finalTotal = cartSubtotal + tipAmount - (accountDiscount?.amount ?? 0);
+  // The same figures as the cart. The delivery charge is set by staff after reviewing the address, then sent on the invoice.
+  const totals = cartTotals(cart, myDiscount);
 
   const startNew = () => {
     setFields(emptyAddressFields());
@@ -146,7 +137,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ tipAmount, onClose
     // The order keeps its own copy of the address, so later edits never change past orders.
     const { id: _id, isDefault: _def, ...orderAddress } = address;
     void _id; void _def;
-    const order = await placeOrder(orderAddress, paymentMethod, tipAmount);
+    const order = await placeOrder(orderAddress, paymentMethod, totals.payable);
     if (order && choice.kind === 'new' && saveNew && saved.length < MAX_SAVED) {
       await addSavedAddress({ ...orderAddress, isDefault: makeDefault || saved.length === 0 });
     }
@@ -327,39 +318,18 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ tipAmount, onClose
           </div>
 
           {/* Total Breakdown Summary */}
-          <div className="p-3.5 bg-emerald-50/50 rounded-2xl border border-emerald-100 text-xs space-y-1.5">
-            <ul className="space-y-1 pb-2 border-b border-emerald-200" aria-label="Items in this order">
+          <div className="p-4 bg-white rounded-2xl border border-slate-200 space-y-4">
+            <ul className="space-y-2.5 pb-4 border-b border-slate-200 text-sm" aria-label="Items in this order">
               {cart.map(i => (
-                <li key={lineKey(i)} className="flex justify-between gap-3 text-slate-800">
-                  <span>{itemLabel(i)}</span>
-                  <span className="tabular-nums shrink-0">{storeProfile.currencySymbol}{lineValue(i).toLocaleString()}</span>
+                <li key={lineKey(i)} className="flex justify-between gap-3 text-slate-900">
+                  <span className="min-w-0 font-semibold">{i.product.name}
+                    <span className="block text-xs font-normal text-slate-500 tabular-nums">{quantityLabel(i)} at {storeProfile.currencySymbol}{i.product.price.toLocaleString()} per {unitWord(i.product.unit)}</span>
+                  </span>
+                  <span className="tabular-nums shrink-0 font-bold">{storeProfile.currencySymbol}{lineValue(i).toLocaleString()}</span>
                 </li>
               ))}
             </ul>
-            <div className="flex justify-between text-slate-600">
-              <span>Goods Subtotal</span>
-              <span className="tabular-nums font-medium">{storeProfile.currencySymbol}{cartSubtotal.toLocaleString()}</span>
-            </div>
-            {accountDiscount && (
-              <div className="flex justify-between text-emerald-700 font-semibold">
-                <span>{orderLineLabel(accountDiscount, storeProfile.currencySymbol, true)}</span>
-                <span className="tabular-nums">−{storeProfile.currencySymbol}{accountDiscount.amount.toLocaleString()}</span>
-              </div>
-            )}
-            <div className="flex justify-between text-slate-600">
-              <span>Transportation</span>
-              <span className="font-medium text-amber-800">Added by SEYLAT after review</span>
-            </div>
-            {tipAmount > 0 && (
-              <div className="flex justify-between text-slate-600">
-                <span>Courier Tip</span>
-                <span className="tabular-nums font-medium">{storeProfile.currencySymbol}{tipAmount.toLocaleString()}</span>
-              </div>
-            )}
-            <div className="pt-2 border-t border-emerald-200 flex justify-between font-extrabold text-sm text-emerald-950">
-              <span>Total so far</span>
-              <span className="tabular-nums">{storeProfile.currencySymbol}{finalTotal.toLocaleString()}</span>
-            </div>
+            <OrderSummaryRows totals={totals} symbol={storeProfile.currencySymbol} />
           </div>
 
           {stockProblems.length > 0 && (
@@ -386,7 +356,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ tipAmount, onClose
             ) : (
               <div className="flex items-center justify-between w-full">
                 <span>{currentUser ? 'Submit order' : 'Log in to place order'}</span>
-                <span className="tabular-nums">{storeProfile.currencySymbol}{finalTotal.toLocaleString()}</span>
+                <span className="tabular-nums">{storeProfile.currencySymbol}{totals.payable.toLocaleString()}</span>
               </div>
             )}
           </button>

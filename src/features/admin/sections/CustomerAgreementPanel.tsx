@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Handshake, Loader2, Plus, Trash2 } from 'lucide-react';
+import { isQuarterStep } from '../../../utils/purchaseOptions';
 import { useApp } from '../../../context/AppContext';
 import { CustomerAgreement, UserProfile } from '../../../types';
 import { formatDateTime, formatMoney } from '../../../utils/format';
@@ -37,7 +38,7 @@ export const CustomerAgreementPanel: React.FC<{ customer: UserProfile; agreement
   const priceRows: PriceRow[] = form.prices;
   const limitRows: LimitRow[] = form.limits;
   const invalid = priceRows.some(r => r.price.trim() === '' || !Number.isInteger(Number(r.price)) || Number(r.price) < 0)
-    || limitRows.some(r => !Number.isInteger(Number(r.maxQty)) || Number(r.maxQty) < 1);
+    || limitRows.some(r => !isQuarterStep(Number(r.maxQty)) || Number(r.maxQty) <= 0);
 
   const save = async () => {
     if (!actor || invalid) return;
@@ -99,7 +100,7 @@ export const CustomerAgreementPanel: React.FC<{ customer: UserProfile; agreement
           {limitRows.map((r, k) => (
             <div key={r.productId} className="flex items-center gap-2 py-1">
               <span className="flex-1 min-w-0 truncate">{product(r.productId)?.name ?? r.productId}</span>
-              <input type="number" min={1} value={r.maxQty} onChange={e => setForm(f => ({ ...f, limits: f.limits.map((x, n) => (n === k ? { ...x, maxQty: e.target.value } : x)) }))} className="w-20 p-1.5 border border-slate-200 rounded-lg tabular-nums" aria-label={`Quota for ${product(r.productId)?.name}`} />
+              <input type="number" min={0.25} step="any" value={r.maxQty} onChange={e => setForm(f => ({ ...f, limits: f.limits.map((x, n) => (n === k ? { ...x, maxQty: e.target.value } : x)) }))} className="w-20 p-1.5 border border-slate-200 rounded-lg tabular-nums" aria-label={`Quota for ${product(r.productId)?.name}`} />
               <button onClick={() => setForm(f => ({ ...f, limits: f.limits.filter((_, n) => n !== k) }))} className="text-rose-600 p-1" aria-label="Remove quota"><Trash2 className="w-3.5 h-3.5" /></button>
             </div>
           ))}
