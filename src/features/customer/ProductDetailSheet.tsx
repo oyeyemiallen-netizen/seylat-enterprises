@@ -6,7 +6,7 @@ import { QuantityInput } from '../../components/QuantityInput';
 import { ProductImage } from '../../components/ProductImage';
 import { productRef } from '../../services/support';
 import { isProductAvailable } from '../../utils/format';
-import { enabledPortions, formatUnits, maxCount, minUnits, portionLabel, portionPrice, PORTION_NAMES, PORTION_SIZE, soldInParts, startCount, unitsLabel, unitsOf } from '../../utils/purchaseOptions';
+import { cannotDivideText, enabledPortions, formatUnits, portionForUnits, maxCount, minUnits, portionLabel, portionPrice, PORTION_NAMES, PORTION_SIZE, soldInParts, startCount, unitsLabel, unitsOf } from '../../utils/purchaseOptions';
 import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
 
 interface ProductDetailSheetProps {
@@ -14,8 +14,10 @@ interface ProductDetailSheetProps {
   onClose: () => void;
 }
 
-export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product, onClose }) => {
-  const { addToCart, storeProfile, categoryLabel, cart, showToast, openSupport } = useApp();
+export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product: opened, onClose }) => {
+  const { addToCart, storeProfile, categoryLabel, cart, showToast, openSupport, allProducts } = useApp();
+  // The live record, so a price, stock or purchase option changed by staff shows while this is open.
+  const product = allProducts.find(p => p.id === opened.id) ?? opened;
   const available = isProductAvailable(product);
   // What can still be added, given what is already in the cart (full, half and quarter share one stock).
   const inCart = unitsOf(cart, product.id);
@@ -204,6 +206,13 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product,
               value={quantity}
               max={maxAddable}
               onCommit={setQuantity}
+              onFraction={units => {
+                const x = portionForUnits(product, units);
+                if (!x) { showToast(cannotDivideText(product), 'alert'); return; }
+                if (units > product.stockCount - inCart) { showToast(`Only ${unitsLabel(product.stockCount, product.unit)} in stock${inCart > 0 ? ` (you already have ${formatUnits(inCart)} in your cart)` : ''}.`, 'alert'); return; }
+                setPortion(x);
+                setQuantity(units / PORTION_SIZE[x]);
+              }}
               onOverStock={(n, max) => showToast(`Only ${unitsLabel(product.stockCount, product.unit)} in stock${inCart > 0 ? ` (you already have ${formatUnits(inCart)} in your cart)` : ''}. Quantity set to ${max}.`, 'alert')}
               label={`Quantity of ${product.name}`}
               className="text-base sm:text-sm min-h-[40px]"

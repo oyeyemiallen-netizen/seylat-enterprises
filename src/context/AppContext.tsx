@@ -25,7 +25,7 @@ import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import * as authService from '../services/auth';
 import * as ops from '../services/operations';
 import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrder, nowIso, toTime, UNDELIVERED_STATUSES } from '../utils/format';
-import { countOf, enabledPortions, itemCount, lineValue, maxCount, minUnits, portionLabel, portionOf, PORTION_SIZE, quantityLabel, unitsLabel, unitsOf } from '../utils/purchaseOptions';
+import { cannotDivideText, countOf, enabledPortions, portionForUnits, itemCount, lineValue, maxCount, minUnits, portionLabel, portionOf, PORTION_SIZE, quantityLabel, unitsLabel, unitsOf } from '../utils/purchaseOptions';
 import { StatsLock, useStatsLock } from './useStatsLock';
 import { Support, useSupport } from './useSupport';
 
@@ -129,6 +129,8 @@ interface AppContextType {
   addToCart: (product: Product, count?: number, instructions?: string, portion?: Portion) => boolean;
   /** Sets how many of that option are in the cart; 0 removes the line. */
   updateCartQuantity: (productId: string, count: number, portion?: Portion) => void;
+  /** Changes a line to an amount typed in full units (0.5, 1.5…), switching it to half or quarter as needed. */
+  setCartUnits: (productId: string, from: Portion, units: number) => void;
   removeFromCart: (productId: string, portion?: Portion) => void;
   clearCart: () => void;
   isCartOpen: boolean;
@@ -479,6 +481,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     setCartLines(prev => prev.map(item => (isLine(item, productId, portion) ? { ...item, quantity: count * PORTION_SIZE[portion] } : item)));
+  };
+
+  const setCartUnits = (productId: string, from: Portion, units: number) => {
+    const live = productById.get(productId);
+    const line = cartLines.find(item => isLine(item, productId, from));
+    if (!live || !line) return;
+    const to = portionForUnits(live, units);
+    if (!to) {
+      showToast(cannotDivideText(live), 'alert');
+      return;
+    }
+    const total = unitsOf(cartLines, productId) - line.quantity + units;
+    if (total > live.stockCount) {
+      showToast(`Only ${unitsLabel(live.stockCount, live.unit)} of ${live.name} available`, 'alert');
+      return;
+    }
+    if (total < minUnits(live)) {
+      showToast(`The minimum order for ${live.name} is ${unitsLabel(minUnits(live), live.unit)}`, 'alert');
+      return;
+    }
+    setCartLines(prev => {
+      // Joins the line for that option if the cart already has one.
+      const twin = to !== from && prev.some(item => isLine(item, productId, to));
+      if (twin) return prev.filter(item => !isLine(item, productId, from)).map(item => (isLine(item, productId, to) ? { ...item, quantity: item.quantity + units } : item));
+      return prev.map(item => {
+        if (!isLine(item, productId, from)) return item;
+        const { portion: _old, ...rest } = item;
+        return { ...rest, quantity: units, ...(to !== 'full' ? { portion: to } : {}) };
+      });
+    });
   };
 
   const clearCart = () => setCartLines([]);
@@ -852,6 +884,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cartSubtotal,
         addToCart,
         updateCartQuantity,
+        setCartUnits,
         removeFromCart,
         clearCart,
         isCartOpen,

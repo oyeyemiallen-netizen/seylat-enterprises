@@ -11,7 +11,7 @@ import { QuantityInput } from './QuantityInput';
  * the cart; one sold as full, half or quarter opens its details, where the customer chooses.
  */
 export const AddToCartControl: React.FC<{ product: Product; onChoose: () => void }> = ({ product, onChoose }) => {
-  const { cart, addToCart, updateCartQuantity, showToast } = useApp();
+  const { cart, addToCart, updateCartQuantity, setCartUnits, showToast } = useApp();
   const available = isProductAvailable(product);
   const portions = enabledPortions(product);
   const lines = cart.filter(l => l.product.id === product.id);
@@ -46,6 +46,7 @@ export const AddToCartControl: React.FC<{ product: Product; onChoose: () => void
       <QuantityInput
         value={count}
         max={max}
+        onFraction={units => setCartUnits(product.id, portion, units)}
         onCommit={n => updateCartQuantity(product.id, n, portion)}
         onOverStock={() => showToast(`Only ${unitsLabel(product.stockCount, product.unit)} available. Quantity set to ${max}.`, 'alert')}
         label={`Quantity of ${product.name}`}

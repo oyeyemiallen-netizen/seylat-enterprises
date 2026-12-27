@@ -96,5 +96,25 @@ export const maxCount = (stock: number, taken: number, portion: Portion) => Math
 export const startCount = (p: Product, taken: number, portion: Portion) =>
   Math.max(1, Math.ceil((minUnits(p) - taken) / PORTION_SIZE[portion]));
 
+/** Reads a typed quantity: "3", "0.5", "1/2", "1 1/2", "½", "1½". NaN when it is not a quantity. */
+export function parseQuantity(text: string): number {
+  const t = text.trim().replace(',', '.').replace('¼', ' 1/4').replace('½', ' 1/2').replace('¾', ' 3/4').trim();
+  const m = /^(?:(\d+)\s+)?(\d+)\/(\d+)$/.exec(t);
+  if (m) return Number(m[3]) ? Number(m[1] ?? 0) + Number(m[2]) / Number(m[3]) : NaN;
+  return /^(\d+\.?\d*|\.\d+)$/.test(t) ? Number(t) : NaN;
+}
+
+/** The largest option a product offers that makes up an amount exactly: 0.5 → half, 1.5 → halves. */
+export const portionForUnits = (p: { purchaseOptions?: PurchaseOptions }, units: number): Portion | undefined =>
+  units > 0 ? enabledPortions(p).find(x => Number.isInteger(units / PORTION_SIZE[x])) : undefined;
+
+/** Why an amount cannot be bought, e.g. "Milo is sold in full cartons only." */
+export const cannotDivideText = (p: Pick<Product, 'name' | 'unit' | 'purchaseOptions'>) => {
+  const names = enabledPortions(p).map(x => PORTION_NAMES[x].toLowerCase());
+  return names.length === 1
+    ? `${p.name} is sold in ${names[0]} ${unitWord(p.unit)}s only.`
+    : `${p.name} is sold as ${names.join(', ').replace(/, ([^,]*)$/, ' or $1')} ${unitWord(p.unit)}s. Please enter an amount that fits.`;
+};
+
 /** Enough stock for the smallest purchase allowed. */
 export const canBeBought = (p: Product) => p.stockCount >= minUnits(p);

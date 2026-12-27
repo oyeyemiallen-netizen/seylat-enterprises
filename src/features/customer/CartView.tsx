@@ -17,6 +17,7 @@ export const CartView: React.FC = () => {
     cartCount,
     cartSubtotal,
     updateCartQuantity,
+    setCartUnits,
     removeFromCart,
     setActiveTab,
     storeProfile,
@@ -129,6 +130,7 @@ export const CartView: React.FC = () => {
                         <QuantityInput
                           value={countOf(item)}
                           max={mostOf(item)}
+                          onFraction={units => setCartUnits(item.product.id, portionOf(item), units)}
                           onCommit={q => updateCartQuantity(item.product.id, q, portionOf(item))}
                           onOverStock={(n, max) => showToast(`Only ${unitsLabel(item.product.stockCount, item.product.unit)} of ${item.product.name} available. Quantity set to ${max}.`, 'alert')}
                           label={`Quantity of ${item.product.name}`}
