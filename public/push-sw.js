@@ -9,16 +9,23 @@ self.addEventListener('push', event => {
   let message = {};
   try { message = event.data ? event.data.json() : {}; } catch { /* not a SEYLAT message */ }
   const data = message.data || message.notification || {};
-  event.waitUntil(
-    self.registration.showNotification(data.title || 'Seylat Enterprises', {
+  event.waitUntil((async () => {
+    // While the person is looking at the app, it shows and sounds the alert itself. (Apple's browsers require
+    // every push to be shown.)
+    const apple = /iPhone|iPad|Macintosh(?!.*(Chrome|Firefox))/.test(self.navigator.userAgent);
+    const staff = String(data.url || '/').startsWith('/admin');
+    const open = apple ? [] : await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (open.some(c => c.focused && c.visibilityState === 'visible' && new URL(c.url).pathname.startsWith('/admin') === staff)) return;
+    await self.registration.showNotification(data.title || 'Seylat Enterprises', {
       body: data.body || 'You have a new message.',
       icon: '/icons/icon-192.png',
       badge: '/icons/badge-96.png',
       // The same message shown twice replaces itself instead of appearing again.
       tag: data.tag || undefined,
+      silent: data.silent === '1',
       data: { url: data.url || '/' },
-    })
-  );
+    });
+  })());
 });
 
 self.addEventListener('notificationclick', event => {

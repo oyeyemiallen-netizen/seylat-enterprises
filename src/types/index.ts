@@ -274,6 +274,8 @@ export interface Order {
   invoiceIssuedAt?: string;
   /** What the customer reported after paying. Never confirms payment by itself. */
   paymentSubmission?: PaymentSubmission;
+  /** The customer asked for the order to be cancelled. Only staff can cancel it or decline. */
+  cancelRequest?: CancelRequest;
   /** Shown to the customer when staff could not verify their payment. */
   paymentRejectionReason?: string;
   paymentConfirmedAt?: string;
@@ -295,6 +297,17 @@ export interface Order {
   cancelledAt?: string;
   cancellationReason?: string;
   cancelledBy?: string;
+}
+
+export interface CancelRequest {
+  status: 'asked' | 'declined';
+  reason: string;
+  at: string;
+  /** When staff declined, and what they told the customer. */
+  answeredAt?: string;
+  answeredBy?: string;
+  answeredByName?: string;
+  answer?: string;
 }
 
 /** The parts of an order an edit can change, as stored in an order edit record. */
@@ -540,7 +553,14 @@ export type SupportSide = 'customer' | 'staff';
 export type SupportTopic = 'product' | 'order' | 'payment' | 'delivery' | 'complaint' | 'suggestion' | 'other';
 
 /** The product a message is about, as it was when attached. */
-export interface SupportProductRef { id: string; name: string; imageUrl: string }
+export interface SupportProductRef {
+  id: string;
+  name: string;
+  imageUrl: string;
+  /** The listed price and unit when the customer asked. Not on announcements. */
+  price?: number;
+  unit?: string;
+}
 export interface SupportOrderRef { id: string; orderNumber: string }
 
 /** conversations/{id}. Times are milliseconds in the app and server timestamps in the database. */
@@ -568,6 +588,17 @@ export interface Conversation {
   customerReadAt?: number;
   staffDeliveredAt?: number;
   staffReadAt?: number;
+  /** The staff member looking after it. Anyone in customer care can still reply. The customer sees the first name. */
+  assignedTo?: string;
+  assignedToName?: string;
+}
+
+/** supportAgents/{uid}: a staff member at the customer care desk. */
+export interface SupportAgent {
+  uid: string;
+  name: string;
+  available: boolean;
+  seenAt: number;
 }
 
 /** conversations/{id}/messages/{id}. Never changed or removed once sent. */
@@ -593,9 +624,9 @@ export type AnnouncementKind = 'new_product' | 'promotion' | 'discount' | 'price
 /** Notifications the app writes by itself when an order or payment changes. */
 export type OrderNoticeKind =
   | 'order_placed' | 'awaiting_payment' | 'payment_confirmed' | 'payment_partial' | 'payment_rejected' | 'payment_refunded'
-  | 'processing' | 'ready' | 'out_for_delivery' | 'delivered' | 'cancelled' | 'order_updated';
-/** 'custom' is a notification staff wrote themselves. */
-export type NoticeKind = OrderNoticeKind | 'custom';
+  | 'processing' | 'ready' | 'out_for_delivery' | 'delivered' | 'cancelled' | 'order_updated' | 'cancel_declined';
+/** 'custom' is a notification staff wrote themselves; 'support_reply' is an answer in a chat. */
+export type NoticeKind = OrderNoticeKind | 'support_reply' | 'custom';
 
 /** One announcement or notification as a customer sees it. */
 export interface InboxItem {
@@ -609,8 +640,35 @@ export interface InboxItem {
   products?: SupportProductRef[];
   orderId?: string;
   orderNumber?: string;
+  conversationId?: string;
   at: number;
   read: boolean;
+}
+
+/** The permission an alert for staff belongs to. */
+export type AlertArea = 'orders' | 'payments' | 'support';
+export type StaffAlertKind = 'new_order' | 'cancel_request' | 'payment_submitted' | 'enquiry' | 'complaint' | 'message';
+
+/** staffAlerts/{area}/items/{id}, before it has a time. */
+export interface NewStaffAlert {
+  id: string;
+  area: AlertArea;
+  kind: StaffAlertKind;
+  customerName: string;
+  orderId?: string;
+  orderNumber?: string;
+  conversationId?: string;
+  text?: string;
+}
+export interface StaffAlert extends NewStaffAlert { at: number }
+
+/** What a person can make quiet. Customers have the first three, staff the rest ('orders' is in both). */
+export type AlertCategory = 'orders' | 'chat' | 'announcements' | 'payments' | 'support' | 'reminders';
+export interface AlertPrefs {
+  sound: boolean;
+  /** 0 to 1. */
+  volume: number;
+  muted: AlertCategory[];
 }
 
 /** What staff sent by hand, at sentMessages/{id}. Staff only, and permanent. */

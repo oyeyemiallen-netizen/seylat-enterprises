@@ -72,6 +72,9 @@ export interface Order {
   deliveryAddress: DeliveryAddress;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
+  source?: 'app' | 'admin';
+  cancelRequest?: { status: 'asked' | 'declined'; at: string };
+  paymentSubmission?: { submittedAt: string };
   paidAt?: string;
   paymentReference?: string;
   estimatedDeliveryTimeMinutes?: number;

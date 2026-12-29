@@ -4,9 +4,9 @@
  * so no web-app code has to remember to send email, and nobody can trigger one from a browser.
  */
 import { initializeApp } from 'firebase-admin/app';
-import { getFirestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore } from 'firebase-admin/firestore';
 import { setGlobalOptions } from 'firebase-functions/v2';
-import { onDocumentCreated, onDocumentUpdated } from 'firebase-functions/v2/firestore';
+import { onDocumentCreated, onDocumentUpdated, onDocumentWritten } from 'firebase-functions/v2/firestore';
 import { onSchedule } from 'firebase-functions/v2/scheduler';
 import * as logger from 'firebase-functions/logger';
 import { createHash } from 'node:crypto';
@@ -29,7 +29,8 @@ import { EmailContext, TemplateDataError } from './templates/layout';
 import { EmailMessage } from './templates/orderParts';
 import * as customerMail from './templates/customer';
 import * as adminMail from './templates/admin';
-import { alertAllCustomers, alertPeople, supportStaff } from './push';
+import { AlertCategory, alertAllCustomers, alertPeople, staffWith } from './push';
+import { planStaffAlerts, StaffAlertRecord, StaffArea, staffAlertText } from './staffAlerts';
 import { AdminPermission, Order, Product, StoreProfile, UserProfile } from './types';
 
 initializeApp();
@@ -339,7 +340,12 @@ export const retryFailedEmails = onSchedule({ schedule: 'every 30 minutes', secr
 // ---------------------------------------------------------------------------
 
 type Channel = 'announcements' | 'notifications';
-interface InboxRecord { title?: string; body?: string; orderId?: string }
+interface InboxRecord { kind?: string; title?: string; body?: string; orderId?: string }
+
+/** The same grouping as noticeCategory() in the web app. */
+const categoryOf = (channel: Channel, kind = ''): AlertCategory =>
+  channel === 'announcements' || kind === 'custom' ? 'announcements'
+    : ['order_placed', 'processing', 'ready', 'out_for_delivery', 'delivered'].includes(kind) ? 'orders' : null;
 
 const inboxAlert = (channel: Channel, id: string, m: InboxRecord) => ({
   title: m.title ?? 'Seylat Enterprises',
@@ -356,7 +362,9 @@ const forEveryone = (channel: Channel) => onDocumentCreated({ document: `${chann
 
 const forOneCustomer = (channel: Channel) => onDocumentCreated({ document: `users/{uid}/${channel}/{id}`, database: DATABASE_ID }, async event => {
   if (!event.data) return;
-  await alertPeople(db, [event.params.uid], inboxAlert(channel, event.params.id, event.data.data()));
+  const message = event.data.data() as InboxRecord;
+  if (message.kind === 'support_reply') return; // pushSupportMessage sends that one
+  await alertPeople(db, [event.params.uid], inboxAlert(channel, event.params.id, message), categoryOf(channel, message.kind));
 });
 
 export const pushAnnouncement = forEveryone('announcements');
@@ -374,9 +382,32 @@ export const pushSupportMessage = onDocumentCreated(
     if (!conversation) return;
     const base = { body: message.text, tag: `support-${conversationId}` };
     if (message.from === 'staff') {
-      await alertPeople(db, [conversation.customerId as string], { ...base, title: 'Reply from customer care', url: '/?open=support' });
+      await alertPeople(db, [conversation.customerId as string], { ...base, title: 'Reply from customer care', url: `/?chat=${conversationId}` }, 'chat');
     } else {
-      await alertPeople(db, await supportStaff(db), { ...base, title: `Message from ${conversation.customerName}`, url: '/admin?section=messages' });
+      await alertPeople(db, await staffWith(db, 'support'), { ...base, title: `Message from ${conversation.customerName}`, url: `/admin?chat=${conversationId}` }, 'support');
     }
   }
 );
+
+/** Adds the staff alert for an order event if the customer's own phone did not. */
+export const saveStaffAlerts = onDocumentWritten({ document: 'orders/{orderId}', database: DATABASE_ID }, async event => {
+  if (!event.data?.after.exists) return;
+  const { orderId } = event.params;
+  const before = event.data.before.exists ? orderFrom(orderId, event.data.before.data()) : null;
+  for (const { area, alert } of planStaffAlerts(before, orderFrom(orderId, event.data.after.data()))) {
+    await db.doc(`staffAlerts/${area}/items/${alert.id}`).create({ ...alert, at: FieldValue.serverTimestamp() }).catch(e => {
+      if (e.code !== 6) throw e; // 6: already there, which is the usual case
+    });
+  }
+});
+
+/** Order and payment alerts, to the devices of staff who look after them. Messages go through pushSupportMessage. */
+export const pushStaffAlert = onDocumentCreated({ document: 'staffAlerts/{area}/items/{id}', database: DATABASE_ID }, async event => {
+  const area = event.params.area as StaffArea;
+  if (!event.data || area === 'support') return;
+  const alert = event.data.data() as StaffAlertRecord;
+  await alertPeople(db, await staffWith(db, area), {
+    ...staffAlertText(alert), tag: event.params.id,
+    url: area === 'payments' ? '/admin?section=payment-notifications' : `/admin?order=${alert.orderId}`,
+  }, area);
+});

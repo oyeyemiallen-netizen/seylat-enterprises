@@ -28,7 +28,7 @@ export const DeviceFrameWrapper: React.FC<DeviceFrameWrapperProps> = ({ children
       <div className="hidden md:flex items-center justify-between px-6 py-2.5 bg-slate-900 text-slate-300 text-xs border-b border-slate-800">
         <div className="flex items-center gap-3">
           <span className="font-semibold text-white tracking-wide">
-            DropCraft Mobile Experience
+            Seylat Enterprises
           </span>
           <span className="text-slate-500">·</span>
           <span className="text-slate-400">

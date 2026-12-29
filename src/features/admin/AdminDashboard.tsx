@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
+  Bell,
   Clock,
   Truck,
   CheckCircle2,
@@ -41,8 +42,9 @@ import { FundTrackingSection } from './sections/FundTrackingSection';
 import { DiscountsSection } from './sections/DiscountsSection';
 import { HomepageSection } from './sections/HomepageSection';
 import { isPaymentNotification, PaymentNotificationsSection } from './sections/PaymentNotificationsSection';
-import { formatMoney } from '../../utils/format';
-import { playAlertSound } from '../../utils/alertSound';
+import { AlertsSection } from './sections/AlertsSection';
+import { SoundNotice } from '../inbox/AlertSettings';
+import type { StaffAlertItem } from '../../context/useStaffAlerts';
 import { MessagesSection } from './sections/MessagesSection';
 import { OutboxSection } from './sections/OutboxSection';
 import { NoAccess } from './sections/ui';
@@ -50,6 +52,7 @@ import { StatsGate, StatsUnlockedBar } from './sections/StatsLock';
 
 export type AdminSection =
   | 'dashboard'
+  | 'alerts'
   | 'pending-orders'
   | 'active-orders'
   | 'delivered-orders'
@@ -82,6 +85,8 @@ interface NavItem {
   parent?: AdminSection;
 }
 
+/** Staff who get alerts: new orders, payments to confirm, customer messages. */
+const ALERTED: AdminPermission[] = ['orders', 'payments', 'support'];
 const ORDER_READERS: AdminPermission[] = ['orders', 'payments', 'discounts', 'reports', 'customers'];
 
 /**
@@ -91,6 +96,7 @@ const ORDER_READERS: AdminPermission[] = ['orders', 'payments', 'discounts', 're
  */
 const NAV: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, needs: [] },
+  { id: 'alerts', label: 'Alerts', icon: Bell, needs: ALERTED },
   { id: 'active-orders', label: 'Active Orders', icon: Truck, needs: ORDER_READERS },
   { id: 'payment-notifications', label: 'Payment Notifications', icon: BellRing, needs: ['payments'], parent: 'active-orders' },
   { id: 'pending-orders', label: 'New Orders', icon: Clock, needs: ORDER_READERS, parent: 'active-orders' },
@@ -126,14 +132,15 @@ const ORDER_VIEWS: Partial<Record<AdminSection, OrderView>> = {
  * is never the only thing standing in the way.
  */
 export const AdminDashboard: React.FC = () => {
-  const { staffUser, can, isOwner, requestSignOut, storeProfile, orders, showToast, support } = useApp();
+  const { staffUser, can, isOwner, requestSignOut, storeProfile, orders, support, staffAlerts } = useApp();
   // Links in admin emails open a section or an order directly: /admin?section=inventory, /admin?order=<id>.
   const [linked] = useState(() => {
     const params = new URLSearchParams(window.location.search);
     const order = params.get('order');
+    const chat = params.get('chat');
     const sectionParam = params.get('section') as AdminSection | null;
-    if (order || sectionParam) window.history.replaceState(null, '', window.location.pathname + window.location.hash);
-    return { order, section: sectionParam && NAV.some(n => n.id === sectionParam) ? sectionParam : null };
+    if (order || chat || sectionParam) window.history.replaceState(null, '', window.location.pathname + window.location.hash);
+    return { order, chat, section: chat ? 'messages' as const : sectionParam && NAV.some(n => n.id === sectionParam) ? sectionParam : null };
   });
   const [section, setSection] = useState<AdminSection>(() => {
     if (linked.order) return 'all-orders';
@@ -145,6 +152,8 @@ export const AdminDashboard: React.FC = () => {
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const [openOrderId, setOpenOrderId] = useState<string | null>(linked.order);
+  // The chat an alert opened. The number makes tapping the same alert again open it again.
+  const [openChat, setOpenChat] = useState<{ id: string | null; n: number }>({ id: linked.chat, n: 0 });
 
   useEffect(() => sessionStorage.setItem('seylat_admin_section', section), [section]);
 
@@ -156,21 +165,8 @@ export const AdminDashboard: React.FC = () => {
   const pendingCount = orders.filter(o => o.status === 'awaiting_transport_fee').length;
   const toVerifyCount = orders.filter(isPaymentNotification).length;
 
-  // Instant alert when a customer reports a payment. Orders are a live listener, so this fires within
-  // seconds, without refreshing. Only staff who can confirm payments are alerted.
-  const seenNotifications = useRef<Set<string> | null>(null);
   const canConfirm = can('payments');
-  useEffect(() => {
-    const current = orders.filter(o => o.paymentStatus === 'submitted');
-    const ids = new Set(current.map(o => `${o.id}:${o.paymentSubmission?.submittedAt ?? ''}`));
-    const seen = seenNotifications.current;
-    seenNotifications.current = ids;
-    if (!seen || !canConfirm) return; // first load: what is already waiting shows in the list, not as alerts
-    const fresh = current.filter(o => !seen.has(`${o.id}:${o.paymentSubmission?.submittedAt ?? ''}`));
-    if (!fresh.length) return;
-    for (const o of fresh) showToast(`New payment notification: ${o.customerName} says they paid ${formatMoney(o.total, storeProfile.currencySymbol)} for order ${o.orderNumber}.`, 'alert');
-    playAlertSound();
-  }, [orders, canConfirm, showToast, storeProfile.currencySymbol]);
+  const newOrders = can('orders') ? pendingCount : 0;
 
   // Waiting notifications in the browser tab title, so they show even when the tab is in the background.
   useEffect(() => {
@@ -180,17 +176,36 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
     const base = 'SEYLAT Admin';
     const waiting = [
+      newOrders > 0 ? `(${newOrders}) New order${newOrders === 1 ? '' : 's'}` : '',
       canConfirm && toVerifyCount > 0 ? `(${toVerifyCount}) Payment notification${toVerifyCount === 1 ? '' : 's'}` : '',
       support.unread > 0 ? `(${support.unread}) Customer message${support.unread === 1 ? '' : 's'}` : '',
     ].filter(Boolean);
     document.title = [...waiting, base].join(' · ');
-  }, [toVerifyCount, canConfirm, support.unread]);
+  }, [toVerifyCount, canConfirm, support.unread, newOrders]);
 
   const go = (s: AdminSection) => {
+    if (s === 'messages') setOpenChat(c => ({ id: null, n: c.n }));
     setSection(s);
     setMenuOpen(false);
     document.getElementById('admin-main')?.scrollTo({ top: 0 });
   };
+
+  const goToChat = (id: string) => {
+    go('messages');
+    setOpenChat(c => ({ id, n: c.n + 1 }));
+  };
+  const openAlert = (a: StaffAlertItem) => {
+    if (a.conversationId) goToChat(a.conversationId);
+    else if (a.kind === 'payment_submitted' && !a.done) go('payment-notifications');
+    else if (orders.some(o => o.id === a.orderId)) setOpenOrderId(a.orderId!);
+    else go('delivered-orders'); // delivered since; those open with the Sales Statistics password
+  };
+
+  // Alerts about the order on screen count as read.
+  const { items: alertItems, markRead: markAlertsRead } = staffAlerts;
+  useEffect(() => {
+    if (openOrderId) markAlertsRead(alertItems.filter(a => a.orderId === openOrderId && !a.read));
+  }, [openOrderId, alertItems, markAlertsRead]);
 
   // An alert was tapped while the dashboard was already open.
   useEffect(() => {
@@ -198,7 +213,12 @@ export const AdminDashboard: React.FC = () => {
     const onMessage = (e: MessageEvent) => {
       if (e.data?.type !== 'seylat-open') return;
       const url = new URL(String(e.data.url), window.location.origin);
-      const s = url.pathname.startsWith('/admin') ? url.searchParams.get('section') : null;
+      if (!url.pathname.startsWith('/admin')) return;
+      const chat = url.searchParams.get('chat');
+      if (chat) return goToChat(chat);
+      const order = url.searchParams.get('order');
+      if (order) { go('dashboard'); setOpenOrderId(order); return; }
+      const s = url.searchParams.get('section');
       if (s && NAV.some(n => n.id === s)) go(s as AdminSection);
     };
     navigator.serviceWorker.addEventListener('message', onMessage);
@@ -218,6 +238,8 @@ export const AdminDashboard: React.FC = () => {
     <OrdersSection view={orderView} openOrderId={openOrderId} setOpenOrderId={setOpenOrderId} />
   ) : section === 'dashboard' ? (
     <OverviewSection go={go} openOrder={setOpenOrderId} />
+  ) : section === 'alerts' ? (
+    <AlertsSection onOpen={openAlert} />
   ) : section === 'products' ? (
     <ProductsSection />
   ) : section === 'inventory' ? (
@@ -225,7 +247,7 @@ export const AdminDashboard: React.FC = () => {
   ) : section === 'customers' ? (
     <CustomersSection openOrder={setOpenOrderId} />
   ) : section === 'messages' ? (
-    <MessagesSection />
+    <MessagesSection key={openChat.n} openId={openChat.id} />
   ) : section === 'announcements' || section === 'notifications' ? (
     <OutboxSection key={section} channel={section} />
   ) : section === 'homepage' ? (
@@ -266,6 +288,9 @@ export const AdminDashboard: React.FC = () => {
             {(item.id === 'payments' || item.id === 'payment-notifications') && toVerifyCount > 0 && (
               <span className="text-[10px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1.5 py-0.5 tabular-nums">{toVerifyCount}</span>
             )}
+            {item.id === 'alerts' && staffAlerts.unread > 0 && (
+              <span className="text-[10px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1.5 py-0.5 tabular-nums">{staffAlerts.unread > 99 ? '99+' : staffAlerts.unread}</span>
+            )}
             {item.id === 'messages' && support.unread > 0 && (
               <span className="text-[10px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1.5 py-0.5 tabular-nums">{support.unread}</span>
             )}
@@ -301,6 +326,13 @@ export const AdminDashboard: React.FC = () => {
     </div>
   );
 
+  const bell = ALERTED.some(p => can(p)) && (
+    <button onClick={() => go('alerts')} aria-label={staffAlerts.unread > 0 ? `Alerts, ${staffAlerts.unread} unread` : 'Alerts'} title="Alerts" className="relative min-h-[44px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-white/10">
+      <Bell className="w-5 h-5" />
+      {staffAlerts.unread > 0 && <span className="absolute top-1 right-0.5 min-w-[16px] text-center text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{staffAlerts.unread > 99 ? '99+' : staffAlerts.unread}</span>}
+    </button>
+  );
+
   const brand = (
     <div className="px-5 h-16 flex items-center gap-2 border-b border-white/10 shrink-0">
       <span className="w-8 h-8 rounded-xl bg-emerald-500 text-emerald-950 font-extrabold flex items-center justify-center">S</span>
@@ -308,6 +340,7 @@ export const AdminDashboard: React.FC = () => {
         <p className="text-sm font-extrabold text-white leading-tight">{storeProfile.name}</p>
         <p className="text-[10px] text-emerald-300 uppercase tracking-wider">Admin</p>
       </div>
+      <span className="ml-auto -mr-2 text-white">{bell}</span>
     </div>
   );
 
@@ -325,24 +358,25 @@ export const AdminDashboard: React.FC = () => {
         <button onClick={() => setMenuOpen(true)} aria-label="Open menu" className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
           <Menu className="w-5 h-5" />
         </button>
-        <p className="text-sm font-bold">{current.label}</p>
-        <div className="flex items-center">
+        <p className="text-sm font-bold flex-1 min-w-0 truncate px-1">{current.label}</p>
+        <div className="flex items-center shrink-0">
         {can('support') && (
-          <button onClick={() => go('messages')} aria-label={`${support.unread} unread customer conversations`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
+          <button onClick={() => go('messages')} aria-label={`${support.unread} unread customer conversations`} className="relative min-h-[44px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-white/10">
             <MessagesSquare className="w-5 h-5" />
             {support.unread > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{support.unread}</span>}
           </button>
         )}
         {canConfirm && (
-          <button onClick={() => go('payment-notifications')} aria-label={`${toVerifyCount} payment notifications waiting`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
-            <BellRing className="w-5 h-5" />
+          <button onClick={() => go('payment-notifications')} aria-label={`${toVerifyCount} payment notifications waiting`} className="relative min-h-[44px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-white/10">
+            <Wallet className="w-5 h-5" />
             {toVerifyCount > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{toVerifyCount}</span>}
           </button>
         )}
-        {ORDER_READERS.some(p => can(p)) && <button onClick={() => go('pending-orders')} aria-label={`${pendingCount} new orders waiting for a transport fee`} className="relative min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10">
+        {ORDER_READERS.some(p => can(p)) && <button onClick={() => go('pending-orders')} aria-label={`${pendingCount} new orders waiting for a transport fee`} className="relative min-h-[44px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-white/10">
           <Clock className="w-5 h-5" />
           {pendingCount > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{pendingCount}</span>}
         </button>}
+        {bell}
         </div>
       </header>
 
@@ -363,7 +397,7 @@ export const AdminDashboard: React.FC = () => {
       )}
 
       <main id="admin-main" className="flex-1 min-w-0 p-4 sm:p-6 pb-[calc(2rem+env(safe-area-inset-bottom))]">
-        <div className="max-w-6xl mx-auto"><StatsUnlockedBar />{content}</div>
+        <div className="max-w-6xl mx-auto"><StatsUnlockedBar />{ALERTED.some(p => can(p)) && <SoundNotice />}{content}</div>
       </main>
 
       {/* Order details opened from the dashboard or a customer profile */}

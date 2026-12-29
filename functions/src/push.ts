@@ -5,7 +5,7 @@
 import type { Firestore, QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { getMessaging, MulticastMessage } from 'firebase-admin/messaging';
 import * as logger from 'firebase-functions/logger';
-import type { UserProfile } from './types';
+import type { AdminPermission, UserProfile } from './types';
 
 export interface Alert {
   title: string;
@@ -23,17 +23,17 @@ const DEAD_TOKEN = new Set(['messaging/registration-token-not-registered', 'mess
 const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 /** The message FCM is given. Data only: public/push-sw.js in the web app decides how it looks. */
-export function buildMessage(tokens: string[], alert: Alert): MulticastMessage {
+export function buildMessage(tokens: string[], alert: Alert, silent = false): MulticastMessage {
   return {
     tokens,
-    data: { title: short(alert.title, 120), body: short(alert.body.replace(/\s+/g, ' ').trim(), 180), tag: alert.tag, url: alert.url },
+    data: { title: short(alert.title, 120), body: short(alert.body.replace(/\s+/g, ' ').trim(), 180), tag: alert.tag, url: alert.url, ...(silent ? { silent: '1' } : {}) },
     webpush: { headers: { Urgency: 'high', TTL: '86400' } },
   };
 }
 
-async function send(devices: QueryDocumentSnapshot[], alert: Alert): Promise<number> {
+async function send(devices: QueryDocumentSnapshot[], alert: Alert, silent = false): Promise<number> {
   if (!devices.length) return 0;
-  const result = await getMessaging().sendEachForMulticast(buildMessage(devices.map(d => d.get('token') as string), alert));
+  const result = await getMessaging().sendEachForMulticast(buildMessage(devices.map(d => d.get('token') as string), alert, silent));
   // Devices that removed the app or turned alerts off in their settings are forgotten.
   const dead = devices.filter((_, i) => DEAD_TOKEN.has(result.responses[i].error?.code ?? ''));
   await Promise.all(dead.map(d => d.ref.delete()));
@@ -42,12 +42,26 @@ async function send(devices: QueryDocumentSnapshot[], alert: Alert): Promise<num
   return result.successCount;
 }
 
+/** What a person can make quiet (see AlertCategory in the web app). null: always sent, e.g. about money. */
+export type AlertCategory = 'orders' | 'chat' | 'announcements' | 'payments' | 'support' | 'reminders' | null;
+
+/** Leaves out people who made this category quiet, and sends without a sound to those who switched sounds off. */
+async function sendAsWished(db: Firestore, devices: QueryDocumentSnapshot[], alert: Alert, category: AlertCategory): Promise<number> {
+  if (!devices.length) return 0;
+  const uids = [...new Set(devices.map(d => d.get('uid') as string))];
+  const prefs = new Map((await db.getAll(...uids.map(u => db.doc(`users/${u}/state/alertPrefs`)))).map((s, i) => [uids[i], s.data()]));
+  const of = (d: QueryDocumentSnapshot) => prefs.get(d.get('uid') as string);
+  const wanted = devices.filter(d => category === null || !((of(d)?.muted ?? []) as string[]).includes(category));
+  const quiet = wanted.filter(d => of(d)?.sound === false);
+  return (await send(wanted.filter(d => !quiet.includes(d)), alert)) + (await send(quiet, alert, true));
+}
+
 /** Alerts every device of these people. */
-export async function alertPeople(db: Firestore, uids: string[], alert: Alert): Promise<number> {
+export async function alertPeople(db: Firestore, uids: string[], alert: Alert, category: AlertCategory): Promise<number> {
   let sent = 0;
   for (let i = 0; i < uids.length; i += 30) { // "in" takes 30 values
     const devices = (await db.collection('pushTokens').where('uid', 'in', uids.slice(i, i + 30)).get()).docs;
-    for (let j = 0; j < devices.length; j += BATCH) sent += await send(devices.slice(j, j + BATCH), alert);
+    for (let j = 0; j < devices.length; j += BATCH) sent += await sendAsWished(db, devices.slice(j, j + BATCH), alert, category);
   }
   return sent;
 }
@@ -60,19 +74,19 @@ export async function alertAllCustomers(db: Firestore, alert: Alert): Promise<nu
     let page = db.collection('pushTokens').where('side', '==', 'customer').limit(BATCH);
     if (last) page = page.startAfter(last);
     const { docs } = await page.get();
-    sent += await send(docs, alert);
+    sent += await sendAsWished(db, docs, alert, 'announcements');
     if (docs.length < BATCH) return sent;
     last = docs[docs.length - 1];
   }
 }
 
-/** Active staff who may read customer messages. */
-export async function supportStaff(db: Firestore): Promise<string[]> {
+/** Active staff who look after this area. */
+export async function staffWith(db: Firestore, area: AdminPermission): Promise<string[]> {
   const snap = await db.collection('users').where('role', 'in', ['owner', 'admin']).get();
   return snap.docs
     .filter(d => {
       const u = d.data() as UserProfile;
-      return u.status === 'active' && (u.role === 'owner' || (u.permissions ?? []).includes('support'));
+      return u.status === 'active' && (u.role === 'owner' || (u.permissions ?? []).includes(area));
     })
     .map(d => d.id);
 }

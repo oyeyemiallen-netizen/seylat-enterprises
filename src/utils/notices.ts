@@ -1,4 +1,4 @@
-import { AnnouncementKind, Order, OrderNoticeKind } from '../types';
+import { AlertCategory, AnnouncementKind, InboxItem, NewStaffAlert, Order, OrderNoticeKind } from '../types';
 import { formatMoney, outstandingBalance } from './format';
 
 export const ANNOUNCEMENT_KINDS: { id: AnnouncementKind; label: string }[] = [
@@ -33,6 +33,28 @@ export function orderNoticeText(kind: OrderNoticeKind, order: Order, detail = ''
     case 'out_for_delivery': return { title: 'Order dispatched', body: `Order ${n} is on its way to you.` };
     case 'delivered': return { title: 'Order delivered', body: `Order ${n} has been delivered. Thank you for shopping with Seylat Enterprises.` };
     case 'cancelled': return { title: 'Order cancelled', body: `Order ${n} was cancelled${detail ? `: ${detail.replace(/[.\s]+$/, '')}` : ''}.` };
+    case 'cancel_declined': return { title: 'Your order continues', body: `We could not cancel order ${n}${detail ? `: ${detail.replace(/[.\s]+$/, '')}` : ''}. Chat with us if you have a question.` };
     case 'order_updated': return { title: 'Order updated', body: detail || `Order ${n} was updated. New total: ${money(order.total)}.` };
+  }
+}
+
+export const REPLY_TITLE = 'Reply from customer care';
+
+/** What a customer's notification counts as in their alert settings. null: always alerts (money and cancellations). */
+export function noticeCategory(i: Pick<InboxItem, 'kind' | 'channel'>): AlertCategory | null {
+  if (i.channel === 'announcements' || i.kind === 'custom') return 'announcements';
+  if (i.kind === 'support_reply') return 'chat';
+  return ['order_placed', 'processing', 'ready', 'out_for_delivery', 'delivered'].includes(i.kind) ? 'orders' : null;
+}
+
+/** The words of an alert for staff. The same wording is used for alerts sent while the app is closed (functions/src/staffAlerts.ts). */
+export function staffAlertText(a: NewStaffAlert): { title: string; body: string } {
+  switch (a.kind) {
+    case 'new_order': return { title: 'New order', body: `${a.customerName} placed order ${a.orderNumber}. Check the address and add the transportation cost.` };
+    case 'cancel_request': return { title: 'Cancellation request', body: `${a.customerName} asks to cancel order ${a.orderNumber}.` };
+    case 'payment_submitted': return { title: 'Payment to confirm', body: `${a.customerName} says order ${a.orderNumber} is paid. Check the account, then confirm.` };
+    case 'complaint': return { title: 'Customer complaint', body: `${a.customerName}: ${a.text}` };
+    case 'enquiry': return { title: 'New enquiry', body: `${a.customerName}: ${a.text}` };
+    case 'message': return { title: 'New message', body: `${a.customerName}: ${a.text}` };
   }
 }

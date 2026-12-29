@@ -106,13 +106,13 @@ export async function releaseDevice(): Promise<void> {
 }
 
 /** Shows an alert when the app is open but not being looked at. In front, the app shows its own message. */
-export async function alertDevice(uid: string, message: { title: string; body: string; tag: string; url: string }): Promise<void> {
+export async function alertDevice(uid: string, message: { title: string; body: string; tag: string; url: string; silent?: boolean }): Promise<void> {
   if (document.visibilityState === 'visible' || alertState(uid) !== 'on') return;
   try {
     const registration = await worker();
     await registration.showNotification(message.title, {
       body: message.body.length > 180 ? `${message.body.slice(0, 179)}…` : message.body,
-      icon: '/icons/icon-192.png', badge: '/icons/badge-96.png', tag: message.tag, data: { url: message.url },
+      icon: '/icons/icon-192.png', badge: '/icons/badge-96.png', tag: message.tag, silent: Boolean(message.silent), data: { url: message.url },
     });
   } catch (err) {
     console.error('Alert not shown', err);

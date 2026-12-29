@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { Bike, MapPin, Phone, CheckCircle2, Circle, Store, XCircle, Receipt, Clock, Loader2, Headset } from 'lucide-react';
 import {
@@ -12,6 +12,7 @@ import {
 } from '../../utils/format';
 import { OrderPaymentPanel, OrderUpdates } from './OrderPaymentPanel';
 import { AlertsCard } from '../inbox/AlertsCard';
+import { CancelRequestCard } from './CancelRequestCard';
 import { orderRef } from '../../services/support';
 import { itemLabel, lineValue } from '../../utils/purchaseOptions';
 import { orderLevelLines, orderLineLabel, productDiscount } from '../../utils/discounts';
@@ -32,7 +33,18 @@ const STEP_HINTS: Record<string, string> = {
  * which only SEYLAT staff can change, so the customer sees exactly what the store has recorded.
  */
 export const LiveTrackingView: React.FC = () => {
-  const { orders, ordersLoaded, activeOrderId, setActiveOrderId, activeOrder, storeProfile, setActiveTab, currentUser, openAuth, openSupport } = useApp();
+  const { orders, ordersLoaded, activeOrderId, setActiveOrderId, activeOrder, storeProfile, setActiveTab, currentUser, openAuth, openSupport, inbox } = useApp();
+
+  // Updates about the order on screen count as read.
+  const shownId = (orders.find(o => o.id === activeOrderId) ?? activeOrder ?? orders[0])?.id;
+  const { notifications, markRead } = inbox;
+  useEffect(() => {
+    if (!shownId) return;
+    const mark = () => { if (document.visibilityState === 'visible') markRead(notifications.filter(n => n.orderId === shownId && !n.read)); };
+    mark();
+    document.addEventListener('visibilitychange', mark);
+    return () => document.removeEventListener('visibilitychange', mark);
+  }, [shownId, notifications, markRead]);
 
   if (!currentUser) {
     return (
@@ -175,6 +187,7 @@ export const LiveTrackingView: React.FC = () => {
         <button onClick={() => openSupport({ order: orderRef(order) })} className="w-full min-h-[46px] rounded-2xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-emerald-950 text-xs font-bold flex items-center justify-center gap-2">
           <Headset className="w-4 h-4 text-emerald-700" /> Ask customer care about this order
         </button>
+        <CancelRequestCard key={order.id} order={order} />
 
         {/* Address */}
         <section className="p-4 bg-white rounded-2xl border border-slate-200 shadow-sm space-y-3 text-xs">

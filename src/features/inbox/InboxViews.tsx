@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import {
   ArrowLeft, Bell, BellRing, CheckCheck, CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Clock3, Loader2, LucideIcon, Megaphone, PackageCheck,
-  ReceiptText, RotateCcw, Truck, Wallet, XCircle,
+  MessageCircle, ReceiptText, RotateCcw, Settings, Truck, Wallet, XCircle,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ProductImage } from '../../components/ProductImage';
 import { InboxChannel, InboxItem, NoticeKind, SupportProductRef } from '../../types';
 import { announcementLabel } from '../../utils/notices';
 import { AlertsCard } from './AlertsCard';
+import { AlertSettings } from './AlertSettings';
 
 const fullWhen = (at: number) => new Date(at).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
@@ -17,7 +18,7 @@ const COPY: Record<InboxChannel, { title: string; intro: string; icon: LucideIco
     empty: 'No announcements yet', emptyText: 'News and offers will appear here.', signIn: 'Log in to read announcements from Seylat Enterprises.',
   },
   notifications: {
-    title: 'Notifications', intro: 'Updates about your orders, payments and deliveries.', icon: Bell,
+    title: 'Notifications', intro: 'Updates about your orders, payments, deliveries and chats.', icon: Bell,
     empty: 'No notifications yet', emptyText: 'When you place an order, every update appears here.', signIn: 'Log in to see updates about your orders.',
   },
 };
@@ -157,14 +158,25 @@ const LOOK: Record<NoticeKind, [LucideIcon, string]> = {
   out_for_delivery: [Truck, 'bg-amber-100 text-amber-900'],
   delivered: [CheckCircle2, 'bg-emerald-100 text-emerald-800'],
   cancelled: [XCircle, 'bg-rose-100 text-rose-700'],
+  cancel_declined: [ReceiptText, 'bg-amber-100 text-amber-900'],
   order_updated: [ReceiptText, 'bg-amber-100 text-amber-900'],
+  support_reply: [MessageCircle, 'bg-emerald-100 text-emerald-800'],
   custom: [BellRing, 'bg-amber-100 text-amber-900'],
 };
 
 export const NotificationsView: React.FC = () => {
-  const { inbox, setActiveOrderId, setActiveTab } = useApp();
+  const { inbox, setActiveOrderId, setActiveTab, openSupport } = useApp();
+  const [settings, setSettings] = useState(false);
+  const top = (
+    <div className="space-y-3">
+      {settings ? <AlertSettings /> : <AlertsCard about="your orders, payments, announcements and replies" />}
+      <button onClick={() => setSettings(s => !s)} aria-expanded={settings} className="w-full min-h-[44px] rounded-2xl border border-slate-200 bg-white text-xs font-bold text-emerald-900 flex items-center justify-center gap-2">
+        <Settings className="w-4 h-4" /> {settings ? 'Close settings' : 'Sound & alert settings'}
+      </button>
+    </div>
+  );
   return (
-    <InboxPage channel="notifications" top={<AlertsCard about="your orders, payments, announcements and replies" />}>
+    <InboxPage channel="notifications" top={top}>
       {items => (
         <ul className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden divide-y divide-slate-100">
           {items.map(n => {
@@ -174,7 +186,8 @@ export const NotificationsView: React.FC = () => {
                 <button
                   onClick={() => {
                     if (!n.read) inbox.markRead([n]);
-                    if (n.orderId) { setActiveOrderId(n.orderId); setActiveTab('tracking'); }
+                    if (n.conversationId) openSupport({ conversationId: n.conversationId });
+                    else if (n.orderId) { setActiveOrderId(n.orderId); setActiveTab('tracking'); }
                   }}
                   className="w-full p-4 flex items-start gap-3 text-left hover:bg-emerald-50/50"
                 >
@@ -187,7 +200,7 @@ export const NotificationsView: React.FC = () => {
                     <span className="block mt-0.5 text-xs text-slate-600 whitespace-pre-wrap break-words">{n.body}</span>
                     <time dateTime={new Date(n.at).toISOString()} className="block mt-1 text-[11px] text-slate-500">{fullWhen(n.at)}</time>
                   </span>
-                  {n.orderId && <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-2.5" />}
+                  {(n.orderId || n.conversationId) && <ChevronRight className="w-4 h-4 text-slate-400 shrink-0 mt-2.5" />}
                 </button>
               </li>
             );

@@ -1,10 +1,13 @@
 import {
-  collection, doc, getDocFromServer, increment, limit, limitToLast, onSnapshot, orderBy, query, serverTimestamp, Timestamp,
+  collection, doc, getDocFromServer, increment, limit, limitToLast, onSnapshot, orderBy, query, serverTimestamp,
   updateDoc, where, writeBatch, DocumentData, QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { db } from './firebase';
 import { Conversation, Order, Product, SupportMessage, SupportOrderRef, SupportProductRef, SupportSide, SupportTopic, UserProfile } from '../types';
 import { PLACEHOLDER_IMAGE } from './productImages';
+import { alertStaff, messageAlert } from './staffAlerts';
+import { notifyReply } from './inbox';
+import { ms } from './time';
 
 /**
  * Customer care messaging.
@@ -22,8 +25,6 @@ const messageRef = (conversationId: string, id: string) => doc(db, 'conversation
 
 /** An id chosen before sending, and kept for retries, so sending twice can never create two messages. */
 export const newSupportId = () => doc(conversations()).id;
-
-export const ms = (v: unknown): number | undefined => (v instanceof Timestamp ? v.toMillis() : undefined);
 
 function toConversation(d: QueryDocumentSnapshot<DocumentData>): Conversation {
   const c = d.data({ serverTimestamps: 'estimate' });
@@ -50,6 +51,8 @@ function toConversation(d: QueryDocumentSnapshot<DocumentData>): Conversation {
     customerReadAt: ms(c.customerReadAt),
     staffDeliveredAt: ms(c.staffDeliveredAt),
     staffReadAt: ms(c.staffReadAt),
+    assignedTo: c.assignedTo ?? undefined,
+    assignedToName: c.assignedToName ?? undefined,
   };
 }
 
@@ -89,6 +92,11 @@ export const productRef = (p: Pick<Product, 'id' | 'name' | 'imageUrl'>): Suppor
   name: p.name,
   // Only links and references are kept; a photo stored inside the product itself would be too large.
   imageUrl: p.imageUrl && p.imageUrl.length <= 1000 ? p.imageUrl : PLACEHOLDER_IMAGE,
+});
+/** A product a customer asks about, with the price they were looking at. */
+export const enquiryRef = (p: Pick<Product, 'id' | 'name' | 'imageUrl' | 'price' | 'needsPrice' | 'unit'>): SupportProductRef => ({
+  ...productRef(p),
+  ...(!p.needsPrice && p.price > 0 ? { price: p.price, unit: p.unit } : {}),
 });
 export const orderRef = (o: Pick<Order, 'id' | 'orderNumber'>): SupportOrderRef => ({ id: o.id, orderNumber: o.orderNumber });
 
@@ -135,6 +143,7 @@ export async function startConversation(customer: UserProfile, conversationId: s
     batch.set(messageRef(conversationId, out.messageId), messageData({ ...out, text }, 'customer', customer.id, customer.name));
     return batch.commit();
   }, conversationId, out.messageId);
+  alertStaff(messageAlert({ messageId: out.messageId, conversationId, customerName: customer.name, text, first: true, topic }));
 }
 
 /** The customer continues a conversation. Writing in a resolved one opens it again. */
@@ -151,18 +160,45 @@ export async function sendAsCustomer(customer: UserProfile, conversationId: stri
     batch.set(messageRef(conversationId, out.messageId), messageData({ ...out, text }, 'customer', customer.id, customer.name));
     return batch.commit();
   }, conversationId, out.messageId);
+  alertStaff(messageAlert({ messageId: out.messageId, conversationId, customerName: customer.name, text, first: false }));
 }
 
-/** Customer care replies. The customer sees the first name only. */
-export async function sendAsStaff(staff: UserProfile, conversationId: string, out: Outgoing): Promise<void> {
+/** What customers see of a staff member. */
+export const firstName = (name: string) => name.trim().split(' ')[0].slice(0, 60);
+
+const assignment = (to: { id: string; name: string } | null, by: string) => ({
+  assignedTo: to?.id ?? null, assignedToName: to ? firstName(to.name) : null, assignedAt: serverTimestamp(), assignedBy: by,
+});
+
+/** Gives a conversation to a staff member, or back to everyone. The database accepts only active customer care staff. */
+export const assignConversation = (conversationId: string, to: { id: string; name: string } | null, by: string) =>
+  updateDoc(conversationRef(conversationId), assignment(to, by));
+
+/**
+ * Customer care replies. The customer sees the first name only. With `claim`, a conversation nobody has yet
+ * becomes this person's; if a colleague took it a moment earlier, the reply is still sent and stays theirs.
+ */
+export async function sendAsStaff(staff: UserProfile, conversation: Pick<Conversation, 'id' | 'customerId'>, out: Outgoing, claim = false): Promise<void> {
+  const conversationId = conversation.id;
+  try {
+    await replyAsStaff(staff, conversationId, out, claim);
+  } catch (err) {
+    if (!claim || (err as { code?: string })?.code !== 'permission-denied') throw err;
+    await replyAsStaff(staff, conversationId, out, false);
+  }
+  notifyReply(conversation.customerId, conversationId, out.messageId, out.text.trim());
+}
+
+async function replyAsStaff(staff: UserProfile, conversationId: string, out: Outgoing, claim: boolean): Promise<void> {
   const text = out.text.trim();
   await commitOnce(() => {
     const batch = writeBatch(db);
     batch.update(conversationRef(conversationId), {
       ...summary(out.messageId, 'staff', text), lastStaffAt: serverTimestamp(), status: 'open',
       customerUnread: increment(1), staffUnread: 0, staffReadAt: serverTimestamp(), staffDeliveredAt: serverTimestamp(),
+      ...(claim ? assignment(staff, staff.id) : {}),
     });
-    batch.set(messageRef(conversationId, out.messageId), messageData({ ...out, text }, 'staff', staff.id, staff.name.trim().split(/\s+/)[0].slice(0, 60)));
+    batch.set(messageRef(conversationId, out.messageId), messageData({ ...out, text }, 'staff', staff.id, firstName(staff.name)));
     return batch.commit();
   }, conversationId, out.messageId);
 }

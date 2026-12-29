@@ -11,6 +11,7 @@ import { DeviceFrameWrapper } from '../components/DeviceFrameWrapper';
 import { ToastContainer } from '../components/ToastContainer';
 import { SignOutDialog } from '../components/SignOutDialog';
 import { Storefront } from '../features/customer/Storefront';
+import { ChatButton } from '../features/support/ChatButton';
 import { CategoriesView } from '../features/customer/CategoriesView';
 import { CartView } from '../features/customer/CartView';
 import { LiveTrackingView } from '../features/customer/LiveTrackingView';
@@ -109,6 +110,7 @@ const MainAppContent: React.FC = () => {
         </main>
 
         <AuthModal />
+        <ChatButton />
         <MobileTabBar />
       </div>
     </DeviceFrameWrapper>

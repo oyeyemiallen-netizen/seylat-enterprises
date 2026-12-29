@@ -132,12 +132,12 @@ export const Storefront: React.FC = () => {
 
       {/* Main Catalog Section */}
       <main id="catalog-grid" className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
-        {/* Free Delivery Incentive Header */}
+        {/* How delivery is charged */}
         <div className="mb-6 p-3.5 bg-emerald-50 rounded-2xl border border-emerald-200 flex items-center justify-between gap-3 text-xs text-emerald-950">
           <div className="flex items-center gap-2">
-            <span className="font-extrabold text-emerald-800">Express Delivery:</span>
+            <span className="shrink-0 font-extrabold text-emerald-800">Delivery:</span>
             <span>
-              Orders dispatched fast. Free doorstep delivery on orders over {storeProfile.currencySymbol}{storeProfile.freeDeliveryThreshold.toLocaleString()}!
+              We deliver to your door. Transport is added after we review your address, and you see the full amount before you pay.
             </span>
           </div>
           <span className="hidden sm:inline font-bold tabular-nums text-emerald-800">

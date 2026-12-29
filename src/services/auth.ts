@@ -15,6 +15,7 @@ import {
 import { addDoc, collection, doc, getDoc, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { auth, db, googleProvider, getStaffCreationAuth } from './firebase';
 import { releaseDevice } from './push';
+import { leaveDesk } from './supportDesk';
 import { AccountStatus, AdminPermission, DeliveryAddress, LoginActivity, StaffRole, UserProfile, UserRole } from '../types';
 import { isLikelyEmail, normalizePhone, nowIso } from '../utils/format';
 
@@ -350,6 +351,6 @@ export const isStaffRole = (role?: UserRole | null) => role === 'admin' || role 
 
 /** Signs out, after taking this device off the person's alerts so the next person here never sees them. */
 export const signOutEverywhere = async () => {
-  await releaseDevice();
+  await Promise.all([releaseDevice(), leaveDesk()]);
   await signOut(auth);
 };

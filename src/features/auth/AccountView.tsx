@@ -116,7 +116,7 @@ export const AccountView: React.FC = () => {
               Create Account
             </button>
             <button onClick={() => openSupport()} className="w-full min-h-[44px] text-emerald-800 font-bold text-sm flex items-center justify-center gap-1.5">
-              <Headset className="w-4 h-4" /> Help &amp; Support
+              <Headset className="w-4 h-4" /> Chat with us
             </button>
           </div>
         </div>
@@ -277,7 +277,7 @@ const ProfileSection: React.FC<{ onOpen: (s: Section) => void; activeDeliveries:
           <MenuButton icon={Package} label="My orders" onClick={() => onOpen('orders')} />
           <MenuButton icon={Bell} label={inbox.unreadNotifications > 0 ? `Notifications (${inbox.unreadNotifications} new)` : 'Notifications'} onClick={() => setActiveTab('notifications')} highlight={inbox.unreadNotifications > 0} />
           <MenuButton icon={Megaphone} label={inbox.unreadAnnouncements > 0 ? `Announcements (${inbox.unreadAnnouncements} new)` : 'Announcements'} onClick={() => setActiveTab('announcements')} highlight={inbox.unreadAnnouncements > 0} />
-          <MenuButton icon={Headset} label={support.unread > 0 ? `Help & Support (${support.unread} new)` : 'Help & Support'} onClick={() => openSupport()} highlight={support.unread > 0} />
+          <MenuButton icon={Headset} label={support.unread > 0 ? `Chat with us (${support.unread} new)` : 'Chat with us'} onClick={() => openSupport()} highlight={support.unread > 0} />
           <MenuButton icon={MapPin} label="Delivery addresses" onClick={() => onOpen('addresses')} />
           <MenuButton icon={Settings} label="Settings & password" onClick={() => onOpen('settings')} />
           <div className="grid grid-cols-2 gap-2 pt-1">

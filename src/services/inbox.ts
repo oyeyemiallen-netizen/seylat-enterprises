@@ -3,9 +3,9 @@ import {
   DocumentData, QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { db } from './firebase';
-import { ms } from './support';
+import { ms } from './time';
 import { InboxChannel, InboxItem, Order, OrderNoticeKind, SentMessage, SupportProductRef } from '../types';
-import { MAX_BODY, MAX_RECIPIENTS, MAX_TITLE, orderNoticeText } from '../utils/notices';
+import { MAX_BODY, MAX_RECIPIENTS, MAX_TITLE, orderNoticeText, REPLY_TITLE } from '../utils/notices';
 
 /**
  * Announcements and notifications.
@@ -31,6 +31,7 @@ const toItem = (channel: InboxChannel, scope: InboxItem['scope']) => (d: QueryDo
     id: d.id, channel, scope, kind: m.kind, title: m.title ?? '', body: m.body ?? '',
     ...(m.products?.length ? { products: m.products } : {}),
     ...(m.orderId ? { orderId: m.orderId, orderNumber: m.orderNumber } : {}),
+    ...(m.conversationId ? { conversationId: m.conversationId } : {}),
     at: ms(m.at) ?? Date.now(),
     read: Boolean(m.readAt),
   };
@@ -161,4 +162,12 @@ export function notifyOrder(order: Order, kind: OrderNoticeKind, detail?: string
     console.error('Order notification not saved', err);
     onNoticeFailed?.(order);
   });
+}
+
+/** Keeps customer care's reply in the customer's notifications too. The reply itself is already in the chat. */
+export function notifyReply(customerId: string, conversationId: string, messageId: string, text: string): void {
+  const id = `reply-${messageId}`;
+  setDoc(doc(db, 'users', customerId, 'notifications', id), {
+    id, kind: 'support_reply', title: REPLY_TITLE, body: text.slice(0, 140), conversationId, at: serverTimestamp(),
+  }).catch(err => console.error('Reply notification not saved', err));
 }

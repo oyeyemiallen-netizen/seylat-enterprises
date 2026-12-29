@@ -16,6 +16,7 @@ import {
   SupportOrderRef,
   SupportProductRef,
   Portion,
+  AlertPrefs,
 } from '../types';
 import { INITIAL_STORE_PROFILE } from '../data/initialData';
 import { DEFAULT_CATEGORIES, UNCATEGORIZED_LABEL } from '../data/categories';
@@ -27,8 +28,11 @@ import * as ops from '../services/operations';
 import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrder, nowIso, toTime, UNDELIVERED_STATUSES } from '../utils/format';
 import { cannotDivideText, itemCount, lineValue, minUnits, mostUnits, portionForUnits, quantityLabel, unitsLabel, unitsOf, withUnits } from '../utils/purchaseOptions';
 import { StatsLock, useStatsLock } from './useStatsLock';
+import { SupportDesk, useSupportDesk } from './useSupportDesk';
 import { Support, useSupport } from './useSupport';
 import { Inbox, useInbox } from './useInbox';
+import { StaffAlerts, useStaffAlerts } from './useStaffAlerts';
+import { DEFAULT_PREFS, saveAlertPrefs, watchAlertPrefs } from '../services/alertPrefs';
 import { setNoticeFailureHandler } from '../services/inbox';
 import { resumeAlerts } from '../services/push';
 
@@ -49,7 +53,8 @@ const APP_TABS: AppTab[] = ['shop', 'categories', 'account', 'cart', 'tracking',
 
 type ToastType = 'success' | 'info' | 'alert';
 
-export interface SupportTarget { product?: SupportProductRef; order?: SupportOrderRef }
+/** conversationId opens a chat the customer already has. */
+export interface SupportTarget { product?: SupportProductRef; order?: SupportOrderRef; conversationId?: string }
 
 interface AppContextType {
   // Routing between the customer app ('/') and the admin app ('/admin')
@@ -73,9 +78,16 @@ interface AppContextType {
   support: Support;
   /** The customer's announcements and notifications. */
   inbox: Inbox;
-  /** What Help & Support should open with, until that screen has picked it up. */
+  /** Staff: new orders, payments and messages. */
+  staffAlerts: StaffAlerts;
+  /** How this person wants to be alerted: sound, volume and what about. */
+  alertPrefs: AlertPrefs;
+  setAlertPrefs: (changes: Partial<AlertPrefs>) => void;
+  /** Customer care staff: whether customers see them as available. */
+  supportDesk: SupportDesk;
+  /** What Chat with us should open with, until that screen has picked it up. */
   supportTarget: SupportTarget | null;
-  /** Opens Help & Support, optionally about a product or order. null clears a target already handled. */
+  /** Opens Chat with us, optionally about a product or order. null clears a target already handled. */
   openSupport: (target?: SupportTarget | null) => void;
   /** An actor record for audit fields. */
   actor: ops.Actor | null;
@@ -200,6 +212,7 @@ const isAdminPath = () => {
 
 /** The screen named in an alert's link, if it is one an alert may open. */
 const alertScreen = (search: string): AppTab | null => {
+  if (new URLSearchParams(search).get('chat')) return 'support';
   const open = new URLSearchParams(search).get('open');
   return open === 'announcements' || open === 'notifications' || open === 'support' ? open : null;
 };
@@ -310,7 +323,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const support = useSupport(profile?.id, currentUser ? 'customer' : staffUser && can('support') ? 'staff' : null, showToast);
 
-  const inbox = useInbox(currentUser, showToast);
+  const supportDesk = useSupportDesk(staffUser && can('support') ? staffUser : null);
+
+  const inbox = useInbox(currentUser, support.conversations, showToast);
+
+  const alertUserId = profile?.id;
+  const [alertPrefs, setPrefs] = useState<AlertPrefs>(DEFAULT_PREFS);
+  useEffect(() => (alertUserId ? watchAlertPrefs(alertUserId, setPrefs) : undefined), [alertUserId]);
+  const setAlertPrefs = (changes: Partial<AlertPrefs>) => {
+    if (!alertUserId) return;
+    const next = { ...alertPrefs, ...changes };
+    setPrefs(next);
+    saveAlertPrefs(alertUserId, next).catch(err => {
+      console.error('Alert settings', err);
+      setPrefs(alertPrefs);
+      showToast('Your alert settings could not be saved. Please try again.', 'alert');
+    });
+  };
 
   // Alerts on this device come back for people who turned them on here.
   const alertSide = currentUser ? 'customer' : staffUser ? 'staff' : null;
@@ -581,6 +610,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [...deliveredOrders, ...baseOrders.filter(o => !delivered.has(o.id))].sort((a, b) => toTime(b.createdAt) - toTime(a.createdAt));
   }, [baseOrders, deliveredOrders]);
 
+  const alertAreas = (['orders', 'payments', 'support'] as const).filter(a => isStaff && can(a)).join(',');
+  const staffAlerts = useStaffAlerts(staffUser?.id, alertAreas, orders, ordersLoaded, support, showToast);
+
   // A customer's own account discount (only they and discount staff can read it).
   const [myDiscount, setMyDiscount] = useState<CustomerDiscount | null>(null);
   const customerId = currentUser?.id;
@@ -729,6 +761,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (e.data?.type !== 'seylat-open') return;
       const url = new URL(String(e.data.url), window.location.origin);
       if (url.pathname.startsWith('/admin')) return; // the admin dashboard handles its own
+      const chat = url.searchParams.get('chat');
+      if (chat) return openSupport({ conversationId: chat });
       const order = url.searchParams.get('order');
       if (order) setActiveOrderId(order);
       setActiveTab(order ? 'tracking' : alertScreen(url.search) ?? 'shop');
@@ -793,7 +827,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
 
-  const [supportTarget, setSupportTarget] = useState<SupportTarget | null>(null);
+  const [supportTarget, setSupportTarget] = useState<SupportTarget | null>(() => {
+    // Tapping an alert about a reply opens that chat: /?chat=<id>.
+    const chat = window.location.pathname.startsWith('/admin') ? null : new URLSearchParams(window.location.search).get('chat');
+    return chat ? { conversationId: chat } : null;
+  });
   const openSupport = useCallback((target?: SupportTarget | null) => {
     setSupportTarget(target ?? null);
     if (target === null) return;
@@ -886,6 +924,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stats,
         support,
         inbox,
+        staffAlerts,
+        alertPrefs,
+        setAlertPrefs,
+        supportDesk,
         supportTarget,
         openSupport,
         myDiscount,

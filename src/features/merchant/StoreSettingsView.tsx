@@ -243,19 +243,6 @@ export const StoreSettingsView: React.FC = () => {
                 className="w-full text-xs sm:text-sm p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:border-slate-900 focus:outline-none tabular-nums"
               />
             </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                Free Delivery Above ({formData.currencySymbol})
-              </label>
-              <input
-                type="number"
-                step="any"
-                value={formData.freeDeliveryThreshold}
-                onChange={e => setFormData({ ...formData, freeDeliveryThreshold: e.target.value })}
-                className="w-full text-xs sm:text-sm p-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:border-slate-900 focus:outline-none tabular-nums"
-              />
-            </div>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-4">

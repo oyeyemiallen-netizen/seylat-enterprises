@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { InboxChannel, InboxItem, UserProfile } from '../types';
+import { Conversation, InboxChannel, InboxItem, UserProfile } from '../types';
 import { markInboxRead, watchPrivate, watchReadIds, watchShared } from '../services/inbox';
-import { alertDevice } from '../services/push';
+import { raiseAlert } from '../services/alerts';
+import { noticeCategory } from '../utils/notices';
 import { toTime } from '../utils/format';
 
 export interface Inbox {
@@ -24,8 +25,11 @@ type Notify = (message: string, type?: 'success' | 'info' | 'alert') => void;
 
 const urlOf = (i: InboxItem) => (i.orderId ? `/?order=${i.orderId}` : `/?open=${i.channel}`);
 
-/** A signed-in customer's announcements and notifications, live, with what they have read. */
-export function useInbox(customer: UserProfile | null, notify: Notify): Inbox {
+/**
+ * A signed-in customer's announcements and notifications, live, with what they have read. `chats` are their
+ * conversations: a reply read in the chat counts as read here too.
+ */
+export function useInbox(customer: UserProfile | null, chats: Conversation[], notify: Notify): Inbox {
   const uid = customer?.id;
   const [lists, setLists] = useState<Partial<Record<Source, InboxItem[]>>>({});
   const [readIds, setReadIds] = useState<string[] | null>(null);
@@ -50,9 +54,10 @@ export function useInbox(customer: UserProfile | null, notify: Notify): Inbox {
       if (seen) {
         // Loading further back also brings unseen ids; those are older, so they are not announced.
         for (const i of items.filter(i => !seen.ids.has(i.id) && i.at >= seen.newest)) {
+          if (i.kind === 'support_reply') continue; // useSupport announces replies, and knows which chat is open
           // Order changes already have their own message in the app.
           if (!i.orderId) notify(i.channel === 'announcements' ? `New announcement: ${i.title}` : i.title, 'info');
-          void alertDevice(uid, { title: i.title, body: i.body, tag: i.id, url: urlOf(i) });
+          void raiseAlert(uid, { id: i.id, category: noticeCategory(i), sound: 'notice', device: { title: i.title, body: i.body, url: urlOf(i) } });
         }
       }
       known.current.bySource.set(source, {
@@ -89,6 +94,11 @@ export function useInbox(customer: UserProfile | null, notify: Notify): Inbox {
     if (!uid) return;
     markInboxRead(uid, items, latest.current.readIds, latest.current.keep).catch(err => console.error('Mark as read', err));
   }, [uid]);
+
+  useEffect(() => {
+    const seen = new Set(chats.filter(c => c.customerUnread === 0).map(c => c.id));
+    markRead(notifications.filter(i => i.conversationId && !i.read && seen.has(i.conversationId)));
+  }, [chats, notifications, markRead]);
 
   const ready = readIds !== null && SOURCES.every(s => lists[s]);
   const full = (channel: InboxChannel) => [lists[`${channel}:everyone`], lists[`${channel}:me`]].some(l => (l?.length ?? 0) >= max);

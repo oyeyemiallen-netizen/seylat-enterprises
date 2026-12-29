@@ -382,7 +382,8 @@ service cloud.firestore {
         // Extra charges, staff authorship and edit counters are written by staff only.
         && !incoming().keys().hasAny(['extraCharges', 'charges', 'source', 'createdByStaff', 'guestCustomer',
                                       'editCount', 'lastEditAt', 'lastEditBy', 'lastEditByName', 'stockRestored',
-                                      'invoiceIssuedAt', 'transportFeeSetAt', 'transportFeeSetBy', 'differencesAccepted'])
+                                      'invoiceIssuedAt', 'transportFeeSetAt', 'transportFeeSetBy', 'differencesAccepted',
+                                      'cancelRequest'])
         && incoming().stockDeducted == false
         && incoming().items is list && incoming().items.size() > 0 && incoming().items.size() <= 60
         && incoming().subtotal is number && incoming().subtotal > 0
@@ -510,8 +511,22 @@ service cloud.firestore {
         || (same('status') && existing().paymentStatus == 'partial' && incoming().paymentStatus == 'partial');
     }
 
-    // The only change a customer can make: send their payment details after the invoice is issued.
-    // This never confirms the payment.
+    // A customer can change an order in two ways only. One: ask for it to be cancelled, until it is dispatched.
+    // The order itself stays as it is; only staff can cancel it.
+    function customerAsksToCancel() {
+      return isCustomer() && isOwnOrder()
+        && changesOnly(['cancelRequest', 'updatedAt'])
+        && existing().status in ['awaiting_transport_fee', 'awaiting_payment', 'payment_verification',
+                                 'payment_confirmed', 'processing', 'ready']
+        && existing().get('cancelRequest', {}).get('status', '') != 'asked'
+        && incoming().cancelRequest is map
+        && incoming().cancelRequest.keys().hasOnly(['status', 'reason', 'at'])
+        && incoming().cancelRequest.status == 'asked'
+        && isNonEmptyString(incoming().cancelRequest.reason, 300)
+        && isNonEmptyString(incoming().cancelRequest.at, 40);
+    }
+
+    // Two: send their payment details after the invoice is issued. This never confirms the payment.
     function customerSubmitsPayment() {
       return isCustomer() && isOwnOrder()
         && changesOnly(['status', 'paymentStatus', 'paymentSubmission', 'updatedAt', 'statusHistory'])
@@ -541,6 +556,7 @@ service cloud.firestore {
 
       allow update: if isValidId(orderId) && (
         customerSubmitsPayment()
+        || customerAsksToCancel()
         || ((can('orders') || (can('payments') && changesOnly(['status', 'paymentStatus', 'amountReceived',
                 'paymentMethod', 'paymentReference', 'paidAt', 'paymentConfirmedAt', 'paymentConfirmedBy',
                 'paymentConfirmedByName', 'receiptNumber', 'paymentRejectionReason', 'updatedAt', 'statusHistory']))
@@ -695,18 +711,40 @@ service cloud.firestore {
         && incoming().customerEmail == me().get('email', '');
     }
 
-    // An attached product is a real one, and an attached order is the customer's own.
+    // An attached product is a real one at its real price, and an attached order is the customer's own.
     function attachmentsValid(data) {
       return (!('product' in data) || (
-          data.product.keys().hasOnly(['id', 'name', 'imageUrl'])
+          data.product.keys().hasOnly(['id', 'name', 'imageUrl', 'price', 'unit'])
           && isValidId(data.product.id)
           && data.product.imageUrl is string && data.product.imageUrl.size() <= 1000
-          && get(/databases/$(database)/documents/products/$(data.product.id)).data.name == data.product.name))
+          && get(/databases/$(database)/documents/products/$(data.product.id)).data.name == data.product.name
+          && (!('price' in data.product)
+              || get(/databases/$(database)/documents/products/$(data.product.id)).data.price == data.product.price)
+          && (!('unit' in data.product)
+              || get(/databases/$(database)/documents/products/$(data.product.id)).data.unit == data.product.unit)))
         && (!('order' in data) || (
           data.order.keys().hasOnly(['id', 'orderNumber'])
           && isValidId(data.order.id)
           && get(/databases/$(database)/documents/orders/$(data.order.id)).data.customerId == uid()
           && get(/databases/$(database)/documents/orders/$(data.order.id)).data.orderNumber == data.order.orderNumber));
+    }
+
+    // A conversation can only be given to active staff who are allowed to answer customers. The customer can
+    // read it, so only the first name is kept.
+    function isCareStaff(id, name) {
+      return isValidId(id)
+        && get(userPath(id)).data.status == 'active'
+        && (get(userPath(id)).data.role == 'owner'
+            || (get(userPath(id)).data.role == 'admin' && 'support' in get(userPath(id)).data.permissions))
+        && name == get(userPath(id)).data.name.split(' ')[0];
+    }
+
+    // A reply leaves the assignment alone, or takes a conversation nobody has yet.
+    function assignmentKeptOrTaken() {
+      return (same('assignedTo') && same('assignedToName') && same('assignedAt') && same('assignedBy'))
+        || (existing().get('assignedTo', null) == null
+            && incoming().assignedTo == uid() && incoming().assignedBy == uid()
+            && incoming().assignedAt == request.time && isCareStaff(uid(), incoming().assignedToName));
     }
 
     // "Delivered" and "read" marks for one side: only ever set to now, and unread only ever cleared.
@@ -751,7 +789,9 @@ service cloud.firestore {
         // Customer care replies.
         || (can('support')
           && changesOnly(['status', 'lastAt', 'lastText', 'lastFrom', 'lastMessageId', 'lastStaffAt', 'staffUnread',
-                          'customerUnread', 'staffReadAt', 'staffDeliveredAt'])
+                          'customerUnread', 'staffReadAt', 'staffDeliveredAt',
+                          'assignedTo', 'assignedToName', 'assignedAt', 'assignedBy'])
+          && assignmentKeptOrTaken()
           && incoming().status == 'open' && incoming().lastStaffAt == request.time
           && incoming().customerUnread == existing().customerUnread + 1 && incoming().staffUnread == 0
           && incoming().staffReadAt == request.time && incoming().staffDeliveredAt == request.time
@@ -761,6 +801,11 @@ service cloud.firestore {
         || (can('support') && changesOnly(['status', 'statusAt', 'statusBy'])
           && incoming().status in ['open', 'resolved']
           && incoming().statusAt == request.time && incoming().statusBy == uid())
+        // Customer care gives it to a colleague, or back to everyone.
+        || (can('support') && changesOnly(['assignedTo', 'assignedToName', 'assignedAt', 'assignedBy'])
+          && incoming().assignedAt == request.time && incoming().assignedBy == uid()
+          && ((incoming().assignedTo == null && incoming().assignedToName == null)
+              || isCareStaff(incoming().assignedTo, incoming().assignedToName)))
       );
       allow delete: if false;
 
@@ -783,6 +828,33 @@ service cloud.firestore {
                 && !incoming().keys().hasAny(['product', 'order'])));
         allow update, delete: if false;
       }
+    }
+
+    // Who is at the customer care desk. Staff keep only their own record. Customers never see the staff list:
+    // they see supportDesk/status, which holds nothing but when somebody was last online or away.
+    match /supportAgents/{agentId} {
+      allow get, list: if can('support');
+      allow create, update: if can('support') && agentId == uid()
+        && incoming().keys().hasOnly(['uid', 'name', 'available', 'seenAt'])
+        && incoming().uid == uid() && incoming().name == me().name
+        && incoming().available is bool
+        && (incoming().seenAt == null || incoming().seenAt == request.time);
+      allow delete: if isOwner();
+    }
+
+    function deskTimeValid(key) {
+      return incoming().get(key, null) == null || incoming()[key] == request.time
+        || (resource != null && same(key));
+    }
+
+    match /supportDesk/{deskId} {
+      allow get: if deskId == 'status';
+      allow list: if false;
+      allow create, update: if deskId == 'status' && can('support')
+        && incoming().keys().hasOnly(['onlineAt', 'awayAt', 'by'])
+        && incoming().by == uid()
+        && deskTimeValid('onlineAt') && deskTimeValid('awayAt');
+      allow delete: if false;
     }
 
     // ---------------------------------------------------------------
@@ -854,6 +926,7 @@ service cloud.firestore {
         || (kind == 'payment_partial' && order.paymentStatus == 'partial')
         || (kind == 'payment_rejected' && order.paymentStatus in ['rejected', 'partial'])
         || (kind == 'payment_refunded' && order.paymentStatus == 'refunded')
+        || (kind == 'cancel_declined' && order.get('cancelRequest', {}).get('status', '') == 'declined')
         || (kind in ['processing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'] && order.status == kind)
         || kind == 'order_updated';
     }
@@ -867,6 +940,17 @@ service cloud.firestore {
         && noticeIsTrue(incoming().kind, order)
         && ((isCustomer() && uid() == userId && incoming().kind == 'order_placed')
             || can('orders') || can('payments') || can('discounts'));
+    }
+
+    // A copy of the reply customer care has just sent in the customer's own conversation.
+    function isReplyNotice(userId, noticeId) {
+      let chat = get(conversationPath(incoming().conversationId)).data;
+      return can('support')
+        && incoming().keys().hasOnly(['id', 'kind', 'title', 'body', 'conversationId', 'at'])
+        && incoming().id == noticeId && incoming().at == request.time
+        && incoming().kind == 'support_reply' && incoming().title == 'Reply from customer care'
+        && chat.customerId == userId && chat.lastFrom == 'staff'
+        && noticeId == 'reply-' + chat.lastMessageId && incoming().body == chat.lastText;
     }
 
     // Marking as read is the only change a customer can make.
@@ -890,8 +974,10 @@ service cloud.firestore {
       allow list: if ownInbox(userId);
       allow create: if isValidId(messageId) && ('orderId' in incoming()
         ? isOrderNotice(userId, messageId)
-        : (matchesSent('notifications', messageId, 'selected')
-            && userId in getAfter(sentPath(messageId)).data.recipientIds));
+        : ('conversationId' in incoming()
+          ? isReplyNotice(userId, messageId)
+          : (matchesSent('notifications', messageId, 'selected')
+              && userId in getAfter(sentPath(messageId)).data.recipientIds)));
       allow update: if ownInbox(userId) && marksRead();
       allow delete: if false;
     }
@@ -904,6 +990,69 @@ service cloud.firestore {
         && incoming().readIds is list && incoming().readIds.size() <= 400
         && incoming().at == request.time;
       allow delete: if false;
+    }
+
+    // How a person wants to be alerted (sound, volume, what about), and which alerts a staff member has read.
+    match /users/{userId}/state/alertPrefs {
+      allow get: if ownInbox(userId);
+      allow create, update: if ownInbox(userId) && isActive()
+        && incoming().keys().hasOnly(['sound', 'volume', 'muted', 'at'])
+        && incoming().sound is bool
+        && incoming().volume is number && incoming().volume >= 0 && incoming().volume <= 1
+        && incoming().muted is list
+        && incoming().muted.hasOnly(['orders', 'chat', 'announcements', 'payments', 'support', 'reminders'])
+        && incoming().muted.size() <= 6
+        && incoming().at == request.time;
+      allow delete: if false;
+    }
+
+    match /users/{userId}/state/staffAlerts {
+      allow get: if ownInbox(userId);
+      allow create, update: if ownInbox(userId) && isStaff()
+        && incoming().keys().hasOnly(['readIds', 'readAllAt', 'at'])
+        && incoming().readIds is list && incoming().readIds.size() <= 400
+        && (incoming().get('readAllAt', null) == null || incoming().readAllAt == request.time
+            || (resource != null && same('readAllAt')))
+        && incoming().at == request.time;
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Alerts for staff: new orders, cancellation requests, payments to confirm and customer messages. Each
+    // area needs its own permission to read. Whoever caused the event writes the alert, so every word of it
+    // must match the order or conversation, and its id comes from the event: one event, one alert. No amounts.
+    // ---------------------------------------------------------------
+    function isOrderAlert(area, alertId) {
+      let order = get(/databases/$(database)/documents/orders/$(incoming().orderId)).data;
+      return incoming().keys().hasOnly(['id', 'kind', 'orderId', 'orderNumber', 'customerName', 'at'])
+        && (order.customerId == uid() || can(area))
+        && incoming().orderNumber == order.orderNumber && incoming().customerName == order.customerName
+        && ((area == 'orders' && incoming().kind == 'new_order' && alertId == 'order-' + incoming().orderId
+              && order.status == 'awaiting_transport_fee' && order.get('source', 'app') != 'admin')
+            || (area == 'orders' && incoming().kind == 'cancel_request'
+              && order.cancelRequest.status == 'asked'
+              && alertId == 'cancel-' + incoming().orderId + '-' + order.cancelRequest.at)
+            || (area == 'payments' && incoming().kind == 'payment_submitted'
+              && order.paymentStatus == 'submitted'
+              && alertId == 'payment-' + incoming().orderId + '-' + order.paymentSubmission.submittedAt));
+    }
+
+    function isMessageAlert(alertId) {
+      let chat = get(conversationPath(incoming().conversationId)).data;
+      return incoming().keys().hasOnly(['id', 'kind', 'conversationId', 'customerName', 'text', 'at'])
+        && (chat.customerId == uid() || can('support'))
+        && chat.lastFrom == 'customer' && alertId == 'message-' + chat.lastMessageId
+        && incoming().customerName == chat.customerName && incoming().text == chat.lastText
+        && incoming().kind == (chat.createdAt != chat.lastCustomerAt ? 'message'
+                               : (chat.topic == 'complaint' ? 'complaint' : 'enquiry'));
+    }
+
+    match /staffAlerts/{area}/items/{alertId} {
+      allow get, list: if area in ['orders', 'payments', 'support'] && can(area);
+      allow create: if isActive()
+        && incoming().id == alertId && incoming().at == request.time
+        && (area == 'support' ? isMessageAlert(alertId) : isOrderAlert(area, alertId));
+      allow update, delete: if false;
     }
 
     // Devices that asked for alerts. Nobody can read these from an app: only the server that sends the alerts

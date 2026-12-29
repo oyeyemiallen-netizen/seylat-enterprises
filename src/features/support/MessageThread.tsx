@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { ProductImage } from '../../components/ProductImage';
 import { Conversation, SupportMessage, SupportOrderRef, SupportProductRef, SupportSide } from '../../types';
 import { MAX_MESSAGE_LENGTH, markRead, watchMessages } from '../../services/support';
+import { formatMoney } from '../../utils/format';
 import { clock, dayLabel, RECEIPT_LABELS, receiptOf } from '../../utils/support';
 
 const PAGE = 100;
@@ -17,7 +18,9 @@ export const AttachmentCard: React.FC<{
   onOpen?: () => void;
   onRemove?: () => void;
 }> = ({ product, order, note, onOpen, onRemove }) => {
+  const { storeProfile } = useApp();
   if (!product && !order) return null;
+  const asked = product?.price ? `${formatMoney(product.price, storeProfile.currencySymbol)}${product.unit ? ` per ${product.unit.toLowerCase()}` : ''}` : undefined;
   const body = (
     <>
       {product ? (
@@ -28,7 +31,7 @@ export const AttachmentCard: React.FC<{
       <span className="min-w-0 flex-1 text-left">
         <span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-700">{product ? 'Product' : 'Order'}</span>
         <span className="block text-xs font-bold text-slate-900 truncate">{product ? product.name : order!.orderNumber}</span>
-        {product && <span className="block text-[10px] text-slate-500 truncate">{note ? `${note} · ` : ''}ID {product.id}</span>}
+        {product && (note ? <span className="block text-[11px] text-slate-600 truncate">{note} · ID {product.id}</span> : asked && <span className="block text-xs font-semibold text-slate-600">{asked}</span>)}
       </span>
     </>
   );

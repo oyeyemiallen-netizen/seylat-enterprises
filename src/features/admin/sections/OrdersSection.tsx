@@ -140,6 +140,7 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <StatusBadge status={o.status} />
                     <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${PAYMENT_STATUS_STYLES[o.paymentStatus]}`}>{PAYMENT_STATUS_LABELS[o.paymentStatus]}</span>
+                    {asksToCancel(o) && <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800">Asks to cancel</span>}
                   </div>
                 </div>
                 <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
@@ -167,6 +168,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
   const canDiscount = can('discounts') && discountEditable(order);
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState('');
+  const [answer, setAnswer] = useState('');
   const [restore, setRestore] = useState(true);
   const [fee, setFee] = useState(order.status === 'awaiting_transport_fee' ? '' : String(order.deliveryFee));
   const [openDoc, setOpenDoc] = useState<OrderDocumentKind | null>(null);
@@ -223,6 +225,24 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
           {(order.editCount ?? 0) > 0 && <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">Edited {order.editCount}× · last by {order.lastEditByName} · {formatDateTime(order.lastEditAt)}</span>}
           {canEdit && <Btn small tone="primary" className="ml-auto" onClick={() => setEditingOrder(true)}><PencilLine className="w-3.5 h-3.5" /> Edit Order</Btn>}
         </div>
+
+        {asksToCancel(order) && (
+          <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-xs text-rose-950 space-y-2">
+            <p className="font-bold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 shrink-0" /> {order.customerName} asks to cancel this order</p>
+            <p>“{order.cancelRequest!.reason}” · {formatDateTime(order.cancelRequest!.at)}</p>
+            {canManage && !cancelling && (
+              <>
+                <input value={answer} onChange={e => setAnswer(e.target.value)} maxLength={300} placeholder="Message to the customer if you keep the order (optional)" aria-label="Message to the customer if you keep the order" className="w-full p-2.5 text-sm border border-rose-200 rounded-xl bg-white" />
+                <div className="flex flex-wrap gap-2">
+                  <Btn small tone="danger" disabled={busy !== null} onClick={() => { setReason('Cancelled at your request'); setCancelling(true); }}>Cancel the order</Btn>
+                  <Btn small disabled={busy !== null} onClick={() => run('decline', () => ops.declineCancelRequest(order, answer, actor!), 'The order continues; the customer has been told')}>
+                    {busy === 'decline' && <Loader2 className="w-3.5 h-3.5 animate-spin" />} Keep the order
+                  </Btn>
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         <PaymentConfirmedLabel order={order} />
         <ConfirmPaymentButton order={order} />
@@ -444,6 +464,8 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
     </Modal>
   );
 };
+
+const asksToCancel = (o: Order) => o.cancelRequest?.status === 'asked' && o.status !== 'cancelled' && o.status !== 'delivered';
 
 const PRE_PAYMENT = ['awaiting_transport_fee', 'awaiting_payment', 'payment_verification'];
 

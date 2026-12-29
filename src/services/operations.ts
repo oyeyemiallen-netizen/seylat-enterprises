@@ -1,4 +1,4 @@
-import { arrayUnion, collection, deleteDoc, doc, getDoc, runTransaction, writeBatch, setDoc, DocumentReference, WriteBatch } from 'firebase/firestore';
+import { arrayUnion, collection, deleteDoc, doc, getDoc, runTransaction, updateDoc, writeBatch, setDoc, DocumentReference, WriteBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import { guessWholesaleUnit } from '../utils/wholesaleUnits';
 import { enabledPortions, formatUnits, isQuarterStep, countOf, lineValue, minUnits, portionLabel, portionOf, unitsLabel } from '../utils/purchaseOptions';
@@ -24,6 +24,7 @@ import {
 import { FULFILMENT_FLOW, formatMoney, hasConfirmedPrice, nowIso, ORDER_STATUS_LABELS, PRE_PAYMENT_STATUSES, splitReceived } from '../utils/format';
 import { checkOrder } from '../utils/orderCheck';
 import { notifyOrder } from './inbox';
+import { alertStaff, cancelAlert, newOrderAlert, paymentAlert } from './staffAlerts';
 import { accountDiscountLine, computeDiscount, discountEditable, DiscountRequest, originalOrderAmount } from '../utils/discounts';
 
 export class OperationError extends Error {}
@@ -190,6 +191,7 @@ export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
   }
   await batch.commit();
   notifyOrder(order, 'order_placed');
+  alertStaff(newOrderAlert(order));
   return order;
 }
 
@@ -492,6 +494,37 @@ export async function cancelOrder(orderId: string, reason: string, restoreStock:
   notifyOrder(cancelled, 'cancelled', reason);
 }
 
+/** Up to when a customer may ask for their order to be cancelled. */
+export const canAskToCancel = (o: Order) =>
+  !['out_for_delivery', 'delivered', 'cancelled'].includes(o.status) && o.cancelRequest?.status !== 'asked';
+
+/** The customer asks for their order to be cancelled. The order carries on until staff decide. */
+export async function askToCancel(order: Order, reason: string): Promise<void> {
+  const text = reason.trim().slice(0, 300);
+  if (text.length < 3) throw new OperationError('Tell us why you want to cancel.');
+  if (!canAskToCancel(order)) throw new OperationError('This order can no longer be cancelled. Please chat with us.');
+  const at = nowIso();
+  const cancelRequest = { status: 'asked' as const, reason: text, at };
+  await updateDoc(doc(db, 'orders', order.id), { cancelRequest, updatedAt: at });
+  alertStaff(cancelAlert({ ...order, cancelRequest }));
+}
+
+/** Staff keep the order. The customer is told, with the staff member's words if they wrote any. */
+export async function declineCancelRequest(order: Order, answer: string, actor: Actor): Promise<void> {
+  const text = answer.trim().slice(0, 300);
+  const at = nowIso();
+  await runTransaction(db, async tx => {
+    const ref = doc(db, 'orders', order.id);
+    const current = (await tx.get(ref)).data() as Order | undefined;
+    if (current?.cancelRequest?.status !== 'asked' || current.status === 'cancelled') throw new OperationError('This request has already been answered.');
+    tx.update(ref, {
+      cancelRequest: { ...current.cancelRequest, status: 'declined', answeredAt: at, answeredBy: actor.uid, answeredByName: actor.name, ...(text ? { answer: text } : {}) },
+      updatedAt: at,
+    });
+  });
+  notifyOrder(order, 'cancel_declined', text);
+}
+
 export async function assignCourier(orderId: string, courier: Courier, actor: Actor): Promise<void> {
   const batch = writeBatch(db);
   batch.update(doc(db, 'orders', orderId), {
@@ -577,6 +610,7 @@ export async function submitPayment(order: Order, input: PaymentSubmissionInput,
       by: customer.uid, byName: customer.name,
     }, at);
   });
+  alertStaff(paymentAlert({ ...order, paymentSubmission: { method: input.method, reference, submittedAt: at } }));
 }
 
 /** Staff mark that they are checking the account ("Verification pending"). */

@@ -102,7 +102,7 @@ export const Header: React.FC = () => {
               <IconButton icon={Bell} label="Notifications" unread={inbox.unreadNotifications} active={activeTab === 'notifications'} onClick={() => setActiveTab('notifications')} />
             </>
           )}
-          {!staffUser && <IconButton icon={Headset} label="Help and support" unread={support.unread} active={activeTab === 'support'} onClick={() => openSupport()} />}
+          {!staffUser && <IconButton icon={Headset} label="Chat with us" unread={support.unread} active={activeTab === 'support'} onClick={() => openSupport()} />}
 
           {/* Customer Auth Button */}
           {currentUser ? (

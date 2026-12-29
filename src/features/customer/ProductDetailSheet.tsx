@@ -5,7 +5,7 @@ import { X, Clock, Plus, Minus, ShieldCheck, HeartHandshake, MessageCircleQuesti
 import { QuantityChoices } from '../../components/QuantityChoices';
 import { QuantityInput } from '../../components/QuantityInput';
 import { ProductImage } from '../../components/ProductImage';
-import { productRef } from '../../services/support';
+import { enquiryRef } from '../../services/support';
 import { isProductAvailable } from '../../utils/format';
 import { cannotDivideText, enabledPortions, formatUnits, lineValue, minUnits, mostUnits, nextDown, nextUp, portionForUnits, PORTION_SIZE, quantityLabel, soldInParts, stepOf, unitsLabel, unitsOf } from '../../utils/purchaseOptions';
 import { wholesaleUnitOf } from '../../utils/wholesaleUnits';
@@ -141,10 +141,10 @@ export const ProductDetailSheet: React.FC<ProductDetailSheetProps> = ({ product:
 
             <button
               type="button"
-              onClick={() => openSupport({ product: productRef(product) })}
+              onClick={() => openSupport({ product: enquiryRef(product) })}
               className="mt-4 w-full min-h-[46px] rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-emerald-950 text-xs font-extrabold tracking-wide flex items-center justify-center gap-2"
             >
-              <MessageCircleQuestion className="w-4 h-4 text-emerald-700" /> ASK ABOUT THIS PRODUCT
+              <MessageCircleQuestion className="w-4 h-4 text-emerald-700" /> CHAT ABOUT THIS PRODUCT
             </button>
 
             {/* Quality Guarantees */}

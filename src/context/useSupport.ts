@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Conversation, SupportSide } from '../types';
 import { markDelivered, watchCustomerConversations, watchOpenConversations } from '../services/support';
 import { conversationTitle } from '../utils/support';
-import { playAlertSound } from '../utils/alertSound';
-import { alertDevice } from '../services/push';
+import { raiseAlert } from '../services/alerts';
+import { wantsAlert } from '../services/alertPrefs';
 
 export interface Support {
   /** Which side this person is on, or null when messaging is not for them. */
@@ -46,18 +46,23 @@ export function useSupport(uid: string | undefined, side: SupportSide | null, no
       }
       if (!seen) {
         // Staff see what was already waiting in the list; a customer is told once that replies came in.
-        if (side === 'customer' && waiting.length) notify(`You have ${waiting.length === 1 ? 'a new reply' : `${waiting.length} new replies`} from customer care.`, 'info');
+        if (side === 'customer' && waiting.length) {
+          notify(`You have ${waiting.length === 1 ? 'a new reply' : `${waiting.length} new replies`} from customer care.`, 'info');
+          void raiseAlert(uid, { id: `message-${waiting[0].lastMessageId}`, category: 'chat', sound: 'reply' });
+        }
       } else {
         const fresh = waiting.filter(c => seen!.get(c.id) !== c.lastMessageId && !(viewing.current === c.id && document.visibilityState === 'visible'));
         for (const c of fresh) {
           if (side === 'customer') notify(`New reply from customer care about ${conversationTitle(c)}.`, 'info');
           else notify(`${c.lastStaffAt ? 'New reply' : 'New enquiry'} from ${c.customerName}: ${c.lastText}`, 'alert');
-          void alertDevice(uid, {
-            title: side === 'customer' ? 'Reply from customer care' : `Message from ${c.customerName}`,
-            body: c.lastText, tag: `support-${c.id}`, url: side === 'customer' ? '/?open=support' : '/admin?section=messages',
+          void raiseAlert(uid, {
+            id: `message-${c.lastMessageId}`, category: side === 'customer' ? 'chat' : 'support', sound: side === 'customer' ? 'reply' : 'message',
+            device: {
+              title: side === 'customer' ? 'Reply from customer care' : `Message from ${c.customerName}`,
+              body: c.lastText, tag: `support-${c.id}`, url: side === 'customer' ? `/?chat=${c.id}` : `/admin?chat=${c.id}`,
+            },
           });
         }
-        if (fresh.length && side === 'staff') playAlertSound();
       }
       seen = new Map([...(seen ?? []), ...list.map(c => [c.id, c.lastMessageId] as const)]);
       setConversations(list);
@@ -74,12 +79,12 @@ export function useSupport(uid: string | undefined, side: SupportSide | null, no
   const latest = useRef(conversations);
   latest.current = conversations;
   useEffect(() => {
-    if (side !== 'staff') return;
+    if (side !== 'staff' || !uid) return;
     const timer = window.setInterval(() => {
       const late = latest.current.filter(c => c.staffUnread > 0 && Date.now() - (c.lastCustomerAt ?? c.lastAt) > REMIND_AFTER_MS).length;
-      if (!late) return;
+      if (!late || !wantsAlert('reminders')) return;
       notify(`Reminder: ${late} unread customer ${late === 1 ? 'conversation has' : 'conversations have'} been waiting over 15 minutes.`, 'alert');
-      playAlertSound();
+      void raiseAlert(uid, { id: `remind-messages-${Math.floor(Date.now() / REMIND_AFTER_MS)}`, category: 'reminders', sound: 'message' });
     }, REMIND_AFTER_MS);
     return () => window.clearInterval(timer);
   }, [side, uid, notify]);

@@ -231,6 +231,9 @@ export function customerOrderNotice(before: Order, after: Order, symbol = '₦')
       ? `A discount of ${formatMoney(after.discount, symbol)} has been applied to order ${n}. New total: ${formatMoney(after.total, symbol)}.`
       : `The discount on order ${n} was removed. New total: ${formatMoney(after.total, symbol)}.`;
   }
+  if (before.cancelRequest?.status === 'asked' && after.cancelRequest?.status === 'declined') {
+    return `Order ${n} was not cancelled${after.cancelRequest.answer ? `: ${after.cancelRequest.answer}` : ''}.`;
+  }
   if (before.status === after.status) {
     if (after.status === 'awaiting_payment' && before.total !== after.total) return `Transportation cost updated for order ${n}. New invoice total: ${formatMoney(after.total, symbol)}.`;
     return null;
