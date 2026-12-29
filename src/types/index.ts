@@ -242,6 +242,8 @@ export interface Order {
   /** Sum of the extra charges below (0 or missing when none). Part of the total. */
   extraCharges?: number;
   charges?: OrderCharge[];
+  /** Fixed charge for paying by bank transfer (0 for other methods). Part of the total. Missing on orders placed before it existed. */
+  bankTransferCharge?: number;
   /** 'admin' when staff created the order on the customer's behalf. Missing means the customer placed it in the app. */
   source?: 'app' | 'admin';
   createdByStaff?: { uid: string; name: string };
@@ -317,6 +319,7 @@ export interface OrderSnapshot {
   deliveryFee: number;
   extraCharges: number;
   charges: OrderCharge[];
+  bankTransferCharge?: number;
   discount: number;
   total: number;
   customerName: string;
@@ -454,6 +457,8 @@ export interface PaymentRecord {
   orderTotal?: number;
   /** For confirmed entries: how much of the amount is product money and how much transport. */
   productPortion?: number;
+  /** The part of this money that is the bank transfer charge. */
+  transferChargePortion?: number;
   transportPortion?: number;
   /** Total confirmed for the order after this entry. */
   receivedAfter?: number;

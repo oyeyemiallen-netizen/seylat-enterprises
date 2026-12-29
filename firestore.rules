@@ -369,6 +369,21 @@ service cloud.firestore {
               'total', 'updatedAt', 'statusHistory'];
     }
 
+    // Paying by bank transfer adds a fixed charge of 100 naira, once. It is set from the payment method here,
+    // so nobody can leave it out, change it or add it twice.
+    function transferCharge(method) {
+      return method == 'bank_transfer' ? 100 : 0;
+    }
+
+    // After a staff edit: the charge stays, or follows the method while nothing has been paid. Orders placed
+    // before the charge existed never get one.
+    function transferChargeAfterEdit() {
+      return same('bankTransferCharge') || (
+        'bankTransferCharge' in existing()
+        && existing().paymentStatus in ['pending', 'rejected'] && existing().get('amountReceived', 0) == 0
+        && incoming().bankTransferCharge == transferCharge(incoming().paymentMethod));
+    }
+
     function isValidNewOrder() {
       return incoming().keys().hasAll(['id', 'orderNumber', 'customerId', 'items', 'status', 'subtotal',
                                        'deliveryFee', 'tip', 'discount', 'total', 'paymentMethod',
@@ -391,7 +406,8 @@ service cloud.firestore {
         && incoming().tip is number && incoming().tip >= 0
         // Only the customer's own account discount, exactly as staff set it; nothing else.
         && newOrderDiscountValid()
-        && incoming().total == incoming().subtotal + incoming().tip - incoming().discount
+        && incoming().bankTransferCharge == transferCharge(incoming().paymentMethod)
+        && incoming().total == incoming().subtotal + incoming().tip + incoming().bankTransferCharge - incoming().discount
         && incoming().paymentMethod in ['cash_on_delivery', 'pos_on_delivery', 'bank_transfer'];
     }
 
@@ -415,6 +431,7 @@ service cloud.firestore {
         && incoming().discount is number && incoming().discount >= 0 && incoming().discount <= incoming().subtotal
         && incoming().get('extraCharges', 0) is number && incoming().get('extraCharges', 0) >= 0
         && incoming().get('charges', []) is list && incoming().get('charges', []).size() <= 20
+        && transferChargeAfterEdit()
         && (incoming().paymentStatus != 'paid' || !('amountReceived' in incoming())
             || incoming().amountReceived >= incoming().total);
     }
@@ -422,10 +439,12 @@ service cloud.firestore {
     // Money and identity of an order never change, except the transport cost set by staff and staff edits.
     function orderMoneyConsistent() {
       return same('customerId') && same('orderNumber')
-        && ((same('items') && same('subtotal') && same('tip') && same('extraCharges') && same('charges')) || isOrderEdit())
+        && ((same('items') && same('subtotal') && same('tip') && same('extraCharges') && same('charges')
+             && same('bankTransferCharge')) || isOrderEdit())
         && incoming().deliveryFee is number && incoming().deliveryFee >= 0
         && incoming().total == incoming().subtotal + incoming().deliveryFee + incoming().tip
-                               + incoming().get('extraCharges', 0) - incoming().discount;
+                               + incoming().get('extraCharges', 0) + incoming().get('bankTransferCharge', 0)
+                               - incoming().discount;
     }
 
     // An order staff create for a customer (registered, or someone without an account). Nothing is paid;
@@ -451,7 +470,9 @@ service cloud.firestore {
         && incoming().discount is number && incoming().discount >= 0 && incoming().discount <= incoming().subtotal
         && incoming().get('extraCharges', 0) is number && incoming().get('extraCharges', 0) >= 0
         && incoming().total == incoming().subtotal + incoming().deliveryFee + incoming().tip
-                               + incoming().get('extraCharges', 0) - incoming().discount
+                               + incoming().get('extraCharges', 0) + incoming().bankTransferCharge
+                               - incoming().discount
+        && incoming().bankTransferCharge == transferCharge(incoming().paymentMethod)
         && incoming().paymentMethod in ['cash_on_delivery', 'pos_on_delivery', 'bank_transfer']
         && ((incoming().get('guestCustomer', false) == true && incoming().customerId == 'guest-' + orderId)
             || (incoming().get('guestCustomer', false) == false
@@ -511,7 +532,7 @@ service cloud.firestore {
         || (same('status') && existing().paymentStatus == 'partial' && incoming().paymentStatus == 'partial');
     }
 
-    // A customer can change an order in two ways only. One: ask for it to be cancelled, until it is dispatched.
+    // A customer can change an order in three ways only. One: ask for it to be cancelled, until it is dispatched.
     // The order itself stays as it is; only staff can cancel it.
     function customerAsksToCancel() {
       return isCustomer() && isOwnOrder()
@@ -534,7 +555,24 @@ service cloud.firestore {
         && existing().paymentStatus in ['pending', 'rejected', 'partial']
         && incoming().status == 'payment_verification'
         && incoming().paymentStatus == 'submitted'
-        && incoming().paymentSubmission is map;
+        && incoming().paymentSubmission is map
+        // The amount depends on the method, so what they report matches what the order asks for.
+        && (!('bankTransferCharge' in existing()) || existing().get('amountReceived', 0) > 0
+            || incoming().paymentSubmission.get('method', '') == existing().paymentMethod);
+    }
+
+    // Three: change how they will pay, before paying. Only the bank transfer charge moves the total.
+    function customerChangesMethod() {
+      return isCustomer() && isOwnOrder()
+        && changesOnly(['paymentMethod', 'bankTransferCharge', 'total', 'updatedAt', 'statusHistory'])
+        && 'bankTransferCharge' in existing()
+        && existing().status in ['awaiting_transport_fee', 'awaiting_payment']
+        && existing().paymentStatus in ['pending', 'rejected']
+        && existing().get('amountReceived', 0) == 0
+        && incoming().paymentMethod in ['cash_on_delivery', 'pos_on_delivery', 'bank_transfer']
+        && incoming().bankTransferCharge == transferCharge(incoming().paymentMethod)
+        && incoming().total == existing().total - existing().bankTransferCharge + incoming().bankTransferCharge
+        && incoming().statusHistory is list && incoming().statusHistory.size() == existing().statusHistory.size() + 1;
     }
 
     // Records about one order follow the order: once it is delivered they need the statistics password too.
@@ -557,6 +595,7 @@ service cloud.firestore {
       allow update: if isValidId(orderId) && (
         customerSubmitsPayment()
         || customerAsksToCancel()
+        || customerChangesMethod()
         || ((can('orders') || (can('payments') && changesOnly(['status', 'paymentStatus', 'amountReceived',
                 'paymentMethod', 'paymentReference', 'paidAt', 'paymentConfirmedAt', 'paymentConfirmedBy',
                 'paymentConfirmedByName', 'receiptNumber', 'paymentRejectionReason', 'updatedAt', 'statusHistory']))

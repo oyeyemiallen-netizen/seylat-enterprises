@@ -6,6 +6,7 @@ import { X, CreditCard, Banknote, Landmark, User, AlertTriangle, MapPin, Pencil,
 import { findCartProblems } from '../../services/operations';
 import { addressLine, normalizePhone } from '../../utils/format';
 import { cartTotals } from '../../utils/cart';
+import { BANK_TRANSFER_CHARGE, BANK_TRANSFER_CHARGE_LABEL } from '../../utils/transferCharge';
 import { OrderSummaryRows } from './OrderSummaryRows';
 import { useCustomerLimits } from './useCustomerLimits';
 import { AddressFields, AddressForm, addressFromFields, addressProblem, emptyAddressFields, fieldsFromAddress } from './AddressForm';
@@ -70,7 +71,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose }) => {
   const stockProblems = findCartProblems(cart, allProducts, limits);
 
   // The same figures as the cart. The delivery charge is set by staff after reviewing the address, then sent on the invoice.
-  const totals = cartTotals(cart, myDiscount);
+  const totals = cartTotals(cart, myDiscount, paymentMethod);
 
   const startNew = () => {
     setFields(emptyAddressFields());
@@ -279,9 +280,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose }) => {
             <p className="text-[11px] text-slate-500 mb-2">You pay after we send your invoice. SEYLAT staff confirm every payment by hand before your order is processed.</p>
             <div className="space-y-2">
               {[
-                { id: 'bank_transfer', title: 'Bank transfer', subtitle: "Transfer the invoice amount to SEYLAT's account", icon: Landmark },
-                { id: 'pos_on_delivery', title: 'Card / POS in person', subtitle: 'Pay by card at SEYLAT before dispatch', icon: CreditCard },
-                { id: 'cash_on_delivery', title: 'Cash in person', subtitle: 'Pay cash at SEYLAT before dispatch', icon: Banknote },
+                { id: 'bank_transfer', title: 'Bank transfer', subtitle: `Transfer the invoice amount to SEYLAT's account. ${BANK_TRANSFER_CHARGE_LABEL}: ${storeProfile.currencySymbol}${BANK_TRANSFER_CHARGE}`, icon: Landmark },
+                { id: 'pos_on_delivery', title: 'Card / POS in person', subtitle: 'Pay by card at SEYLAT before dispatch. No transfer charge', icon: CreditCard },
+                { id: 'cash_on_delivery', title: 'Cash in person', subtitle: 'Pay cash at SEYLAT before dispatch. No transfer charge', icon: Banknote },
               ].map(pay => {
                 const Icon = pay.icon;
                 const isSelected = paymentMethod === pay.id;

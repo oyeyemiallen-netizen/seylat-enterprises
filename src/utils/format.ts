@@ -102,13 +102,14 @@ export const outstandingBalance = (o: Order) =>
   o.status === 'cancelled' || o.status === 'awaiting_transport_fee' || o.paymentStatus === 'refunded' ? 0 : Math.max(0, o.total - amountReceived(o));
 
 /**
- * Splits received money between product sales and transport, in proportion to the order amounts,
- * so transport collections can be reported separately from product revenue.
+ * Splits received money between product sales, transport and the bank transfer charge, in proportion to
+ * the order amounts, so each can be reported separately from product revenue.
  */
-export function splitReceived(o: Pick<Order, 'total' | 'deliveryFee'>, received: number) {
-  if (o.total <= 0 || received <= 0) return { product: 0, transport: 0 };
+export function splitReceived(o: Pick<Order, 'total' | 'deliveryFee' | 'bankTransferCharge'>, received: number) {
+  if (o.total <= 0 || received <= 0) return { product: 0, transport: 0, transferCharge: 0 };
   const transport = Math.round((received * o.deliveryFee) / o.total);
-  return { product: received - transport, transport };
+  const transferCharge = Math.round((received * (o.bankTransferCharge ?? 0)) / o.total);
+  return { product: received - transport - transferCharge, transport, transferCharge };
 }
 
 /** Transaction id of an order's financial record. */
@@ -235,7 +236,9 @@ export function customerOrderNotice(before: Order, after: Order, symbol = '₦')
     return `Order ${n} was not cancelled${after.cancelRequest.answer ? `: ${after.cancelRequest.answer}` : ''}.`;
   }
   if (before.status === after.status) {
-    if (after.status === 'awaiting_payment' && before.total !== after.total) return `Transportation cost updated for order ${n}. New invoice total: ${formatMoney(after.total, symbol)}.`;
+    // Changing the payment method is the customer's own tap, which already shows its message.
+    if (after.status === 'awaiting_payment' && before.deliveryFee !== after.deliveryFee) return `Transportation cost updated for order ${n}. New invoice total: ${formatMoney(after.total, symbol)}.`;
+    if (after.status === 'awaiting_payment' && before.total !== after.total && before.paymentMethod === after.paymentMethod) return `Order ${n} was updated. New total: ${formatMoney(after.total, symbol)}.`;
     return null;
   }
   switch (after.status) {

@@ -18,6 +18,7 @@ import { countOf, formatUnits, isQuarterStep, lineValue, portionOf } from '../ut
 import { Actor, historyEntry, inventoryEntry, newOrderNumber, OperationError, reserveStock } from './operations';
 import { notifyOrder } from './inbox';
 import { computeDiscount, DiscountRequest, originalOrderAmount } from '../utils/discounts';
+import { transferChargeAfterEdit, transferChargeFor } from '../utils/transferCharge';
 import { addressLine, formatMoney, nowIso } from '../utils/format';
 
 /**
@@ -54,6 +55,8 @@ export interface DraftTotals {
   discountLines: ReturnType<typeof computeDiscount>['lines'];
   deliveryFee: number;
   extraCharges: number;
+  /** Set from the payment method; staff do not type it. */
+  bankTransferCharge: number;
   tip: number;
   total: number;
 }
@@ -61,13 +64,13 @@ export interface DraftTotals {
 const whole = (n: number) => Math.round(Number.isFinite(n) ? n : 0);
 
 /** Totals for a draft, worked out the same way as for app orders (discounts only ever come off products). */
-export function draftTotals(draft: Pick<OrderDraft, 'items' | 'deliveryFee' | 'charges' | 'discountRequests' | 'tip'>): DraftTotals {
+export function draftTotals(draft: Pick<OrderDraft, 'items' | 'deliveryFee' | 'charges' | 'discountRequests' | 'tip'>, bankTransferCharge = 0): DraftTotals {
   const subtotal = whole(draft.items.reduce((s, i) => s + lineValue(i), 0));
   const { lines, total: discount } = computeDiscount(draft.items, draft.discountRequests);
   const deliveryFee = Math.max(0, whole(draft.deliveryFee ?? 0));
   const extraCharges = whole(draft.charges.reduce((s, c) => s + c.amount, 0));
   const tip = Math.max(0, whole(draft.tip));
-  return { subtotal, discount, discountLines: lines, deliveryFee, extraCharges, tip, total: subtotal + deliveryFee + tip + extraCharges - discount };
+  return { subtotal, discount, discountLines: lines, deliveryFee, extraCharges, bankTransferCharge, tip, total: subtotal + deliveryFee + tip + extraCharges + bankTransferCharge - discount };
 }
 
 /** An editable copy of an order. */
@@ -101,7 +104,7 @@ export function paymentImpact(order: Order, newTotal: number) {
   return { received, balanceDue, refundDue, paymentStatus };
 }
 
-export function snapshotOf(o: { items: CartItem[]; subtotal: number; deliveryFee: number; extraCharges?: number; charges?: OrderCharge[]; discount: number; total: number; customerName: string; customerPhone: string; customerEmail?: string; deliveryAddress: DeliveryAddress }): OrderSnapshot {
+export function snapshotOf(o: { items: CartItem[]; subtotal: number; deliveryFee: number; extraCharges?: number; charges?: OrderCharge[]; bankTransferCharge?: number; discount: number; total: number; customerName: string; customerPhone: string; customerEmail?: string; deliveryAddress: DeliveryAddress }): OrderSnapshot {
   return {
     items: o.items.map(i => ({
       productId: i.product.id,
@@ -116,6 +119,7 @@ export function snapshotOf(o: { items: CartItem[]; subtotal: number; deliveryFee
     deliveryFee: o.deliveryFee,
     extraCharges: o.extraCharges ?? 0,
     charges: o.charges ?? [],
+    ...(o.bankTransferCharge ? { bankTransferCharge: o.bankTransferCharge } : {}),
     discount: o.discount,
     total: o.total,
     customerName: o.customerName,
@@ -201,7 +205,8 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
 
     // The transportation cost of an order still waiting for it is set with "Save & send invoice".
     const effective: OrderDraft = { ...draft, deliveryFee: order.status === 'awaiting_transport_fee' ? 0 : draft.deliveryFee ?? order.deliveryFee };
-    const totals = draftTotals(effective);
+    const transferCharge = transferChargeAfterEdit(order, draft.paymentMethod);
+    const totals = draftTotals(effective, transferCharge ?? 0);
     const problems = draftProblems(effective, totals);
     if (problems.length) throw new OperationError(problems.join(' '));
 
@@ -256,6 +261,7 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
       deliveryFee: totals.deliveryFee,
       extraCharges: totals.extraCharges,
       charges,
+      ...(transferCharge !== undefined ? { bankTransferCharge: transferCharge } : {}),
       discount: totals.discount,
       discountLines: totals.discountLines,
       total: totals.total,
@@ -321,7 +327,7 @@ export type OrderCustomer = { kind: 'registered'; profile: UserProfile } | { kin
  * without one, the order waits for it. Nothing is marked as paid.
  */
 export async function createStaffOrder(draft: OrderDraft, customer: OrderCustomer, store: StoreProfile, actor: Actor): Promise<Order> {
-  const totals = draftTotals(draft);
+  const totals = draftTotals(draft, transferChargeFor(draft.paymentMethod));
   const problems = draftProblems(draft, totals);
   if (problems.length) throw new OperationError(problems.join(' '));
   const items = cleanItems(draft.items);
@@ -347,6 +353,7 @@ export async function createStaffOrder(draft: OrderDraft, customer: OrderCustome
     tip: totals.tip,
     extraCharges: totals.extraCharges,
     charges,
+    bankTransferCharge: totals.bankTransferCharge,
     discount: totals.discount,
     discountLines: totals.discountLines,
     total: totals.total,

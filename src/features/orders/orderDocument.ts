@@ -1,5 +1,6 @@
 import { Order, StoreProfile } from '../../types';
 import { bankDetails } from '../../utils/bankDetails';
+import { BANK_TRANSFER_CHARGE, BANK_TRANSFER_CHARGE_LABEL } from '../../utils/transferCharge';
 import { orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../utils/discounts';
 import { amountReceived, formatDateTime, formatMoney, outstandingBalance, PAYMENT_METHOD_LABELS } from '../../utils/format';
 import { formatUnits, lineValue, portionOf, quantityLabel } from '../../utils/purchaseOptions';
@@ -56,12 +57,15 @@ export function buildOrderDocument(order: Order, kind: OrderDocumentKind, store:
     `<div><span class="muted">Account number:</span> <strong class="mono">${esc(bank.accountNumber)}</strong></div>`,
   ].join('');
 
+  // Orders from before the transfer charge have no such figure, and keep the bank details they always showed.
+  const inPerson = order.bankTransferCharge !== undefined && order.paymentMethod !== 'bank_transfer';
+
   const paymentBlock = kind === 'invoice' ? `
     <div class="box pay">
       <h3>Payment instructions</h3>
-      <p>Please transfer the total order amount to the Seylat Enterprises account details below.</p>
+      <p>${inPerson ? `This total is for paying in person (${esc(PAYMENT_METHOD_LABELS[order.paymentMethod])}).` : 'Please transfer the total order amount to the Seylat Enterprises account details below.'}</p>
       ${balance > 0 ? `<p><strong>Amount to pay: ${m(balance)}</strong>${received > 0 ? ` <span class="muted">(${m(received)} already confirmed)</span>` : ''}</p>` : '<p><strong>Paid in full.</strong></p>'}
-      ${bankLines || '<p class="muted">Contact SEYLAT for the payment account details.</p>'}
+      ${inPerson ? `<p class="muted">To pay by bank transfer instead, choose it on your order in the app first. A ${BANK_TRANSFER_CHARGE_LABEL} of ${m(BANK_TRANSFER_CHARGE)} is added and your invoice is updated.</p>` : bankLines || '<p class="muted">Contact SEYLAT for the payment account details.</p>'}
       <p>Use <strong class="mono">${esc(order.orderNumber)}</strong> as your payment reference.</p>
       ${store.paymentInstructions ? `<p>${esc(store.paymentInstructions).replace(/\n/g, '<br>')}</p>` : ''}
       <p class="muted">After paying, open your order in the SEYLAT app and send your payment details. Your payment stays pending until SEYLAT staff have checked the account and confirmed it. Your official receipt is issued after confirmation.</p>
@@ -131,14 +135,15 @@ export function buildOrderDocument(order: Order, kind: OrderDocumentKind, store:
       <tbody>${rows}</tbody>
     </table>
     <div class="totals">
-      <div><span>Product subtotal</span><span class="num">${m(order.subtotal)}</span></div>
-      <div><span>Transportation cost</span><span class="num">${m(order.deliveryFee)}</span></div>
+      <div><span>Product Subtotal</span><span class="num">${m(order.subtotal)}</span></div>
+      <div><span>Delivery Fee</span><span class="num">${m(order.deliveryFee)}</span></div>
       ${(order.charges ?? []).map(c => `<div><span>${esc(c.label)}</span><span class="num">${m(c.amount)}</span></div>`).join('')}
+      ${order.bankTransferCharge ? `<div><span>${BANK_TRANSFER_CHARGE_LABEL}</span><span class="num">${m(order.bankTransferCharge)}</span></div>` : ''}
       ${order.tip > 0 ? `<div><span>Courier tip</span><span class="num">${m(order.tip)}</span></div>` : ''}
       ${productOff > 0 ? `<div><span>Product discounts</span><span class="num">-${m(productOff)}</span></div>` : ''}
       ${orderLines.map(l => `<div><span>${esc(orderLineLabel(l, sym))}</span><span class="num">-${m(l.amount)}</span></div>`).join('')}
       ${order.discount > 0 ? `<div class="muted"><span>Original amount ${m(originalOrderAmount(order))}</span><span class="num">You save ${m(order.discount)}</span></div>` : ''}
-      <div class="grand"><span>${kind === 'invoice' ? 'Grand total' : 'Grand total paid'}</span><span class="num">${m(order.total)}</span></div>
+      <div class="grand"><span>${kind === 'invoice' ? 'Grand Total' : 'Grand Total paid'}</span><span class="num">${m(order.total)}</span></div>
     </div>
     ${paymentBlock}
   </div>

@@ -4,6 +4,7 @@ import { useApp } from '../../../context/AppContext';
 import { Order, PaymentMethod } from '../../../types';
 import { formatDateTime, formatMoney, outstandingBalance, PAYMENT_METHOD_LABELS } from '../../../utils/format';
 import { bankDetails } from '../../../utils/bankDetails';
+import { BANK_TRANSFER_CHARGE_LABEL, transferChargeFor } from '../../../utils/transferCharge';
 import * as ops from '../../../services/operations';
 import { Btn, Modal } from './ui';
 
@@ -35,10 +36,12 @@ export const ConfirmPaymentButton: React.FC<{ order: Order; compact?: boolean }>
   const { can, actor, runAction, storeProfile } = useApp();
   const sym = storeProfile.currencySymbol;
   const balance = outstandingBalance(order);
+  // Details from a payment that was turned down do not describe the next one.
+  const reported = order.paymentStatus === 'rejected' ? undefined : order.paymentSubmission;
   const [open, setOpen] = useState(false);
-  const [method, setMethod] = useState<PaymentMethod>(order.paymentSubmission?.method ?? order.paymentMethod);
+  const [method, setMethod] = useState<PaymentMethod>(reported?.method ?? order.paymentMethod);
   const [amount, setAmount] = useState(String(balance));
-  const [reference, setReference] = useState(order.paymentSubmission?.reference ?? '');
+  const [reference, setReference] = useState(reported?.reference ?? '');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -55,8 +58,8 @@ export const ConfirmPaymentButton: React.FC<{ order: Order; compact?: boolean }>
   // Filled in as the order stands now: the invoice may have been sent or corrected since this page opened.
   const start = () => {
     setAmount(String(balance));
-    setMethod(order.paymentSubmission?.method ?? order.paymentMethod);
-    setReference(order.paymentSubmission?.reference ?? '');
+    setMethod(reported?.method ?? order.paymentMethod);
+    setReference(reported?.reference ?? '');
     setOpen(true);
   };
 
@@ -121,6 +124,10 @@ export const ConfirmPaymentButton: React.FC<{ order: Order; compact?: boolean }>
               </label>
             </div>
             {amountNum > 0 && amountNum < balance && !problem && <p className="text-amber-800">This is less than the full {formatMoney(balance, sym)}: it will be recorded as a part payment and the order stays awaiting payment.</p>}
+            {(order.bankTransferCharge ?? 0) > 0 && <p className="text-slate-600">The total of {formatMoney(order.total, sym)} includes the {BANK_TRANSFER_CHARGE_LABEL} of {formatMoney(order.bankTransferCharge!, sym)}.</p>}
+            {order.bankTransferCharge !== undefined && transferChargeFor(method) !== order.bankTransferCharge && (
+              <p className="text-amber-800">The invoice {order.bankTransferCharge ? 'includes' : 'does not include'} the {BANK_TRANSFER_CHARGE_LABEL}. If the customer should pay a different total, change the payment method with Edit Order before confirming.</p>
+            )}
             {problem && amount !== '' && <p role="alert" className="text-rose-700">{problem}</p>}
             <p className="text-slate-500">Confirming records your name and the time, issues the receipt when paid in full, and does not change delivery. It cannot be undone here.</p>
             <div className="flex flex-col-reverse sm:flex-row gap-2 sm:justify-end">

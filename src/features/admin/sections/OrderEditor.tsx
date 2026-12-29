@@ -4,6 +4,7 @@ import { useApp } from '../../../context/AppContext';
 import { CartItem, DeliveryAddress, DiscountType, Order, PaymentMethod, Portion, Product, UserProfile } from '../../../types';
 import { addressLine, formatMoney, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '../../../utils/format';
 import { describeDiscount, discountValueProblem } from '../../../utils/discounts';
+import { BANK_TRANSFER_CHARGE_LABEL, transferChargeAfterEdit, transferChargeFor } from '../../../utils/transferCharge';
 import { QuantityInput } from '../../../components/QuantityInput';
 import { cannotDivideText, enabledPortions, formatUnits, lineValue, PORTION_SIZE, portionForUnits, quantityLabel, stepOf, withUnits } from '../../../utils/purchaseOptions';
 import { wholesaleUnitOf } from '../../../utils/wholesaleUnits';
@@ -78,7 +79,8 @@ export const OrderEditor: React.FC<Props> = props => {
   const live = (id: string) => allProducts.find(p => p.id === id) ?? mergedProducts.find(p => p.id === id);
 
   const effectiveFee = editing?.status === 'awaiting_transport_fee' ? 0 : draft.deliveryFee;
-  const totals = draftTotals({ ...draft, deliveryFee: effectiveFee });
+  const transferCharge = editing ? transferChargeAfterEdit(editing, draft.paymentMethod) ?? 0 : transferChargeFor(draft.paymentMethod);
+  const totals = draftTotals({ ...draft, deliveryFee: effectiveFee }, transferCharge);
   const impact = editing ? paymentImpact(editing, totals.total) : null;
 
   const set = (patch: Partial<OrderDraft>) => setDraft(d => ({ ...d, ...patch }));
@@ -431,6 +433,7 @@ export const OrderEditor: React.FC<Props> = props => {
           {totals.discount > 0 && <Row label="Discount" value={`−${formatMoney(totals.discount, sym)}`} tone="text-rose-700" />}
           <Row label="Transportation" value={effectiveFee === null || editing?.status === 'awaiting_transport_fee' ? 'Not set yet' : formatMoney(totals.deliveryFee, sym)} />
           {draft.charges.filter(c => c.amount > 0).map(c => <Row key={c.id} label={c.label || 'Extra charge'} value={formatMoney(c.amount, sym)} />)}
+          {totals.bankTransferCharge > 0 && <Row label={BANK_TRANSFER_CHARGE_LABEL} value={formatMoney(totals.bankTransferCharge, sym)} />}
           {totals.tip > 0 && <Row label="Tip" value={formatMoney(totals.tip, sym)} />}
           <div className="flex justify-between font-extrabold text-slate-900 text-sm pt-1 border-t border-slate-200"><span>{editing ? 'New total' : 'Total'}</span><span className="tabular-nums">{formatMoney(totals.total, sym)}</span></div>
           {editing && impact && (

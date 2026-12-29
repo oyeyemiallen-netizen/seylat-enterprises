@@ -124,7 +124,7 @@ const RecordList: React.FC<{ records: PaymentRecord[]; sym: string; showOrder?: 
         <span className={`font-bold ${r.action === 'confirmed' ? 'text-emerald-800' : r.action === 'rejected' ? 'text-rose-700' : r.action === 'refunded' ? 'text-violet-800' : 'text-slate-800'}`}>{RECORD_LABELS[r.action]}</span>
         {showOrder && <span className="font-mono text-slate-600">{r.orderNumber}</span>}
         {r.amount > 0 && <span className="tabular-nums font-semibold">{formatMoney(r.amount, sym)}</span>}
-        {r.action === 'confirmed' && (r.transportPortion ?? 0) > 0 && <span className="text-slate-500">(products {formatMoney(r.productPortion ?? 0, sym)} · transport {formatMoney(r.transportPortion ?? 0, sym)})</span>}
+        {r.action === 'confirmed' && ((r.transportPortion ?? 0) > 0 || (r.transferChargePortion ?? 0) > 0) && <span className="text-slate-500">(products {formatMoney(r.productPortion ?? 0, sym)} · transport {formatMoney(r.transportPortion ?? 0, sym)}{r.transferChargePortion ? ` · bank transfer charge ${formatMoney(r.transferChargePortion, sym)}` : ''})</span>}
         {r.method && <span className="text-slate-500">{PAYMENT_METHOD_LABELS[r.method]}</span>}
         {r.reference && <span className="text-slate-500">ref <span className="font-mono">{r.reference}</span></span>}
         {r.receiptNumber && <span className="text-emerald-800 font-semibold">{r.receiptNumber}</span>}
@@ -186,8 +186,9 @@ const PaymentReview: React.FC<{ order: Order; onClose: () => void }> = ({ order,
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           {[
-            ['Products', order.total - order.deliveryFee],
+            ['Products', order.total - order.deliveryFee - (order.bankTransferCharge ?? 0)],
             ['Transportation', order.deliveryFee],
+            ...(order.bankTransferCharge ? [['Bank Transfer Charge', order.bankTransferCharge]] : []),
             ['Received (verified)', amountReceived(order)],
             ['Outstanding', balance],
           ].map(([l, v]) => (

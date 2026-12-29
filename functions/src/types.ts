@@ -67,6 +67,10 @@ export interface Order {
   subtotal: number;
   deliveryFee: number;
   tip: number;
+  /** Extra charges staff added, and the fixed bank transfer charge. Missing when there are none. */
+  extraCharges?: number;
+  charges?: { label: string; amount: number }[];
+  bankTransferCharge?: number;
   discount: number;
   total: number;
   deliveryAddress: DeliveryAddress;

@@ -3,7 +3,8 @@ import { FileText, Landmark, Loader2, ReceiptText, ShieldCheck, Upload, AlertTri
 import { useApp } from '../../context/AppContext';
 import { Order, PaymentMethod } from '../../types';
 import { amountReceived, formatDateTime, formatMoney, outstandingBalance, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, PAYMENT_STATUS_STYLES } from '../../utils/format';
-import { submitPayment } from '../../services/operations';
+import { changePaymentMethod, submitPayment } from '../../services/operations';
+import { BANK_TRANSFER_CHARGE, BANK_TRANSFER_CHARGE_LABEL, canSwitchPaymentMethod } from '../../utils/transferCharge';
 import { readEvidenceFile } from '../../utils/evidenceFile';
 import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../orders/orderDocument';
 import { OrderDocumentModal } from '../orders/OrderDocumentModal';
@@ -18,7 +19,11 @@ export const OrderPaymentPanel: React.FC<{ order: Order }> = ({ order }) => {
   const sym = storeProfile.currencySymbol;
   const [doc, setDoc] = useState<OrderDocumentKind | null>(null);
   const [form, setForm] = useState(false);
-  const [method, setMethod] = useState<PaymentMethod>(order.paymentMethod);
+  const [otherMethod, setMethod] = useState<PaymentMethod>(order.paymentMethod);
+  // While it can be switched, the method is the order's own, so the amount shown is always the amount due.
+  const switchable = canSwitchPaymentMethod(order);
+  const method = switchable ? order.paymentMethod : otherMethod;
+  const [switching, setSwitching] = useState(false);
   const [reference, setReference] = useState('');
   const [amount, setAmount] = useState('');
   const [note, setNote] = useState('');
@@ -30,6 +35,13 @@ export const OrderPaymentPanel: React.FC<{ order: Order }> = ({ order }) => {
   const balance = outstandingBalance(order);
   const received = amountReceived(order);
   const canSubmit = order.status === 'awaiting_payment' && ['pending', 'rejected', 'partial'].includes(order.paymentStatus);
+
+  const switchTo = async (m: PaymentMethod) => {
+    if (!actor || m === order.paymentMethod || switching) return;
+    setSwitching(true);
+    await runAction(() => changePaymentMethod(order.id, m, actor).then(() => true), `You will pay by ${PAYMENT_METHOD_LABELS[m].toLowerCase()}. The total has been updated.`);
+    setSwitching(false);
+  };
 
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,13 +85,28 @@ export const OrderPaymentPanel: React.FC<{ order: Order }> = ({ order }) => {
             <p className="font-bold tabular-nums">{formatMoney(order.subtotal - order.discount, sym)}</p>
             {order.discount > 0 && <p className="text-[10px] text-emerald-700 tabular-nums"><span className="line-through text-slate-400">{formatMoney(order.subtotal, sym)}</span> −{formatMoney(order.discount, sym)}</p>}
           </div>
-          <div className="p-2 rounded-xl bg-slate-50"><p className="text-[10px] text-slate-500">Transport{order.extraCharges ? ' & charges' : ''}</p><p className="font-bold tabular-nums">{formatMoney(order.deliveryFee + (order.extraCharges ?? 0), sym)}</p></div>
+          <div className="p-2 rounded-xl bg-slate-50"><p className="text-[10px] text-slate-500">Transport{order.extraCharges ? ' & charges' : ''}</p><p className="font-bold tabular-nums">{formatMoney(order.deliveryFee + (order.extraCharges ?? 0), sym)}</p>{(order.bankTransferCharge ?? 0) > 0 && <p className="text-[10px] text-slate-600 tabular-nums">+ {formatMoney(order.bankTransferCharge!, sym)} {BANK_TRANSFER_CHARGE_LABEL}</p>}</div>
           <div className="p-2 rounded-xl bg-emerald-50"><p className="text-[10px] text-emerald-800">{balance > 0 ? 'To pay' : 'Paid'}</p><p className="font-extrabold tabular-nums text-emerald-950">{formatMoney(balance > 0 ? balance : received, sym)}</p></div>
         </div>
       )}
 
-      {/* Where to pay: shown while the order is awaiting payment */}
-      {canSubmit && balance > 0 && (
+      {switchable && (
+        <fieldset disabled={switching} className="space-y-1.5">
+          <legend className="font-semibold text-slate-700 mb-1.5">How will you pay?</legend>
+          <div className="grid grid-cols-3 gap-2">
+            {(['bank_transfer', 'pos_on_delivery', 'cash_on_delivery'] as PaymentMethod[]).map(m => (
+              <button key={m} type="button" aria-pressed={order.paymentMethod === m} onClick={() => switchTo(m)}
+                className={`min-h-[44px] px-2 rounded-xl border font-bold disabled:opacity-60 ${order.paymentMethod === m ? 'border-emerald-700 bg-emerald-50 text-emerald-950' : 'border-slate-200 bg-white text-slate-700 hover:border-emerald-300'}`}>
+                {PAYMENT_METHOD_LABELS[m]}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-500">{BANK_TRANSFER_CHARGE_LABEL}: {formatMoney(BANK_TRANSFER_CHARGE, sym)}, added once when you pay by bank transfer. There is no charge for the other ways.</p>
+        </fieldset>
+      )}
+
+      {/* Where to pay: shown while the order is awaiting payment. Orders with a chosen method show it for transfers only. */}
+      {canSubmit && balance > 0 && (!switchable || order.paymentMethod === 'bank_transfer') && (
         <BankDetailsCard
           amount={balance}
           orderNumber={order.orderNumber}
@@ -142,12 +169,12 @@ export const OrderPaymentPanel: React.FC<{ order: Order }> = ({ order }) => {
             <ChevronDown className={`w-4 h-4 transition-transform ${details ? 'rotate-180' : ''}`} /> {details ? 'Hide payment details' : 'Add payment details (optional)'}
           </button>
           {details && <>
-          <label className="block">
+          {!switchable && <label className="block">
             <span className="block text-[11px] font-semibold text-slate-600 mb-1">How you paid</span>
             <select value={method} onChange={e => setMethod(e.target.value as PaymentMethod)} className="w-full p-2.5 border border-slate-200 rounded-xl bg-white">
               {(['bank_transfer', 'pos_on_delivery', 'cash_on_delivery'] as PaymentMethod[]).map(m => <option key={m} value={m}>{PAYMENT_METHOD_LABELS[m]}</option>)}
             </select>
-          </label>
+          </label>}
           <label className="block">
             <span className="block text-[11px] font-semibold text-slate-600 mb-1">Transfer reference, sender name or POS slip number</span>
             <input value={reference} onChange={e => setReference(e.target.value)} placeholder="e.g. FT2412130045 / John Ade" className="w-full p-2.5 border border-slate-200 rounded-xl bg-white" />

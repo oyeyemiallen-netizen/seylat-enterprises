@@ -238,6 +238,7 @@ export const OrderDiscountEditor: React.FC<{ order: Order; onClose: () => void }
         <section className="p-3 rounded-2xl bg-emerald-50/60 border border-emerald-100 space-y-1 tabular-nums" aria-live="polite">
           <div className="flex justify-between"><span>Products (original prices)</span><span>{formatMoney(order.subtotal, sym)}</span></div>
           <div className="flex justify-between"><span>Transportation</span><span>{order.status === 'awaiting_transport_fee' ? 'Not set yet' : formatMoney(order.deliveryFee, sym)}</span></div>
+          {(order.bankTransferCharge ?? 0) > 0 && <div className="flex justify-between"><span>Bank Transfer Charge</span><span>{formatMoney(order.bankTransferCharge!, sym)}</span></div>}
           {order.tip > 0 && <div className="flex justify-between"><span>Tip</span><span>{formatMoney(order.tip, sym)}</span></div>}
           <div className="flex justify-between text-slate-600"><span>Original order amount</span><span>{formatMoney(original, sym)}</span></div>
           <div className="flex justify-between text-rose-700 font-semibold"><span>Discount</span><span>−{formatMoney(preview.total, sym)}</span></div>

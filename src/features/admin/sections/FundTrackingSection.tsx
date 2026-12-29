@@ -26,10 +26,12 @@ export interface FundRow {
   txn: string;
   productAmount: number;
   transport: number;
+  transferCharge: number;
   expected: number;
   received: number;
   receivedProduct: number;
   receivedTransport: number;
+  receivedTransferCharge: number;
   outstanding: number;
   outstandingTransport: number;
   paymentDate?: string;
@@ -45,13 +47,15 @@ function toRow(o: Order, records: PaymentRecord[]): FundRow {
   return {
     order: o,
     txn: transactionId(o),
-    productAmount: o.total - o.deliveryFee,
+    productAmount: o.total - o.deliveryFee - (o.bankTransferCharge ?? 0),
     transport,
+    transferCharge: o.bankTransferCharge ?? 0,
     // Cancelled orders are no longer expected to be paid; what was received is still shown.
     expected: cancelled || !feeSet ? 0 : o.total,
     received,
     receivedProduct: split.product,
     receivedTransport: split.transport,
+    receivedTransferCharge: split.transferCharge,
     outstanding: outstandingBalance(o),
     outstandingTransport: cancelled || !feeSet ? 0 : Math.max(0, transport - split.transport),
     paymentDate: o.paymentConfirmedAt ?? lastConfirmed?.at,
@@ -110,19 +114,22 @@ export const FundTrackingSection: React.FC = () => {
     transportExpected: sum(r => (r.expected ? r.transport : 0)),
     transportReceived: sum(r => r.receivedTransport),
     transportOutstanding: sum(r => r.outstandingTransport),
+    chargeExpected: sum(r => (r.expected ? r.transferCharge : 0)),
+    chargeReceived: sum(r => r.receivedTransferCharge),
+    chargeOutstanding: sum(r => (r.expected ? Math.max(0, r.transferCharge - r.receivedTransferCharge) : 0)),
   };
 
   // Collections: verified money by the date it was confirmed (refunds shown separately).
   const collections = useMemo(() => {
     const key = (t: number) => (grouping === 'daily' ? startOfDay(t) : grouping === 'weekly' ? startOfWeek(t) : startOfMonth(t));
-    const map = new Map<number, { start: number; count: number; product: number; transport: number; total: number; refunds: number }>();
+    const map = new Map<number, { start: number; count: number; product: number; transport: number; charge: number; total: number; refunds: number }>();
     for (const r of ledger.data) {
       if ((r.action !== 'confirmed' && r.action !== 'refunded') || !inRange(r.at)) continue;
       const k = key(toTime(r.at));
-      const g = map.get(k) ?? { start: k, count: 0, product: 0, transport: 0, total: 0, refunds: 0 };
+      const g = map.get(k) ?? { start: k, count: 0, product: 0, transport: 0, charge: 0, total: 0, refunds: 0 };
       if (r.action === 'confirmed') {
         g.count += 1; g.total += r.amount;
-        g.product += r.productPortion ?? r.amount; g.transport += r.transportPortion ?? 0;
+        g.product += r.productPortion ?? r.amount; g.transport += r.transportPortion ?? 0; g.charge += r.transferChargePortion ?? 0;
       } else g.refunds += r.amount;
       map.set(k, g);
     }
@@ -133,8 +140,8 @@ export const FundTrackingSection: React.FC = () => {
     : grouping === 'weekly' ? `Week of ${formatDate(new Date(t).toISOString())}`
     : new Date(t).toLocaleDateString('en-NG', { month: 'long', year: 'numeric' });
 
-  const txnHeader = ['Transaction ID', 'Order ID', 'Order no.', 'Customer', 'Phone', 'Product amount (₦)', 'Transportation (₦)', 'Total expected (₦)', 'Amount received (₦)', 'Outstanding (₦)', 'Payment method', 'Payment date', 'Verification status', 'Confirmed by'];
-  const txnRow = (r: FundRow) => [r.txn, r.order.id, r.order.orderNumber, r.order.customerName, r.order.customerPhone, r.productAmount, r.transport, r.expected, r.received, r.outstanding, PAYMENT_METHOD_LABELS[r.order.paymentMethod], r.paymentDate ? formatDateTime(r.paymentDate) : '', PAYMENT_STATUS_LABELS[r.order.paymentStatus], r.order.paymentConfirmedByName ?? ''];
+  const txnHeader = ['Transaction ID', 'Order ID', 'Order no.', 'Customer', 'Phone', 'Product amount (₦)', 'Transportation (₦)', 'Bank transfer charge (₦)', 'Total expected (₦)', 'Amount received (₦)', 'Outstanding (₦)', 'Payment method', 'Payment date', 'Verification status', 'Confirmed by'];
+  const txnRow = (r: FundRow) => [r.txn, r.order.id, r.order.orderNumber, r.order.customerName, r.order.customerPhone, r.productAmount, r.transport, r.transferCharge, r.expected, r.received, r.outstanding, PAYMENT_METHOD_LABELS[r.order.paymentMethod], r.paymentDate ? formatDateTime(r.paymentDate) : '', PAYMENT_STATUS_LABELS[r.order.paymentStatus], r.order.paymentConfirmedByName ?? ''];
 
   const exportExcel = () => downloadXlsx(`seylat-fund-tracking-${new Date().toISOString().slice(0, 10)}`, [
     { name: 'Summary', rows: [
@@ -144,11 +151,12 @@ export const FundTrackingSection: React.FC = () => {
       ['Pending payments (unverified, not counted)', totals.pendingAmount], ['Verified payments (count)', totals.verifiedCount],
       ['Outstanding balances', totals.outstanding], [],
       ['Product sales expected', totals.productExpected], ['Product sales received', totals.productReceived], [],
-      ['Transportation expected', totals.transportExpected], ['Transportation received', totals.transportReceived], ['Transportation outstanding', totals.transportOutstanding],
+      ['Transportation expected', totals.transportExpected], ['Transportation received', totals.transportReceived], ['Transportation outstanding', totals.transportOutstanding], [],
+      ['Bank transfer charges expected', totals.chargeExpected], ['Bank transfer charges received', totals.chargeReceived],
     ] },
     { name: 'Transactions', rows: [txnHeader, ...shown.map(txnRow)] },
     { name: 'Transportation', rows: [['Order no.', 'Customer', 'Transportation charged (₦)', 'Transportation received (₦)', 'Transportation outstanding (₦)', 'Verification status'], ...rows.filter(r => r.transport > 0).map(r => [r.order.orderNumber, r.order.customerName, r.transport, r.receivedTransport, r.outstandingTransport, PAYMENT_STATUS_LABELS[r.order.paymentStatus]])] },
-    { name: `Collections (${grouping})`, rows: [['Period', 'Verified payments', 'Product sales (₦)', 'Transportation (₦)', 'Total collected (₦)', 'Refunds (₦)'], ...collections.map(c => [periodLabel(c.start), c.count, c.product, c.transport, c.total, c.refunds])] },
+    { name: `Collections (${grouping})`, rows: [['Period', 'Verified payments', 'Product sales (₦)', 'Transportation (₦)', 'Bank transfer charge (₦)', 'Total collected (₦)', 'Refunds (₦)'], ...collections.map(c => [periodLabel(c.start), c.count, c.product, c.transport, c.charge, c.total, c.refunds])] },
   ]);
 
   const exportPdf = () => {
@@ -160,10 +168,10 @@ export const FundTrackingSection: React.FC = () => {
       table{width:100%;border-collapse:collapse} th{background:#fef3c7;text-align:left;padding:5px;font-size:10px} td{padding:4px 5px;border-bottom:1px solid #e2e8f0} .n{text-align:right;white-space:nowrap}
       @page{size:A4 landscape;margin:12mm}</style></head><body>
       <h1>${esc(storeProfile.businessName || 'Seylat Enterprises')} · Fund tracking</h1><div>${esc(rangeLabel)} · generated ${esc(formatDateTime(new Date().toISOString()))} · only staff-verified payments count as received</div>
-      <div class="grid">${[['Total expected', totals.expected], ['Total received (verified)', totals.received], ['Outstanding', totals.outstanding], ['Pending (unverified)', totals.pendingAmount], ['Product sales received', totals.productReceived], ['Transportation received', totals.transportReceived]].map(([l, v]) => `<div class="k">${esc(l)}<b>${esc(m(v as number))}</b></div>`).join('')}</div>
-      <h2>Collections (${grouping})</h2>${table(['Period', 'Payments', 'Product sales', 'Transportation', 'Total collected', 'Refunds'], collections.map(c => [periodLabel(c.start), String(c.count), c.product, c.transport, c.total, c.refunds]))}
+      <div class="grid">${[['Total expected', totals.expected], ['Total received (verified)', totals.received], ['Outstanding', totals.outstanding], ['Pending (unverified)', totals.pendingAmount], ['Product sales received', totals.productReceived], ['Transportation received', totals.transportReceived], ['Bank transfer charges received', totals.chargeReceived]].map(([l, v]) => `<div class="k">${esc(l)}<b>${esc(m(v as number))}</b></div>`).join('')}</div>
+      <h2>Collections (${grouping})</h2>${table(['Period', 'Payments', 'Product sales', 'Transportation', 'Bank charge', 'Total collected', 'Refunds'], collections.map(c => [periodLabel(c.start), String(c.count), c.product, c.transport, c.charge, c.total, c.refunds]))}
       <h2>Transportation</h2>${table(['Order', 'Customer', 'Charged', 'Received', 'Outstanding'], rows.filter(r => r.transport > 0).map(r => [r.order.orderNumber, r.order.customerName, r.transport, r.receivedTransport, r.outstandingTransport]))}
-      <h2>Transactions</h2>${table(['Transaction', 'Order', 'Customer', 'Phone', 'Products', 'Transport', 'Expected', 'Received', 'Outstanding', 'Method', 'Paid on', 'Status'], shown.map(r => [r.txn, r.order.orderNumber, r.order.customerName, r.order.customerPhone, r.productAmount, r.transport, r.expected, r.received, r.outstanding, PAYMENT_METHOD_LABELS[r.order.paymentMethod], r.paymentDate ? formatDateTime(r.paymentDate) : '—', PAYMENT_STATUS_LABELS[r.order.paymentStatus]]))}
+      <h2>Transactions</h2>${table(['Transaction', 'Order', 'Customer', 'Phone', 'Products', 'Transport', 'Bank charge', 'Expected', 'Received', 'Outstanding', 'Method', 'Paid on', 'Status'], shown.map(r => [r.txn, r.order.orderNumber, r.order.customerName, r.order.customerPhone, r.productAmount, r.transport, r.transferCharge, r.expected, r.received, r.outstanding, PAYMENT_METHOD_LABELS[r.order.paymentMethod], r.paymentDate ? formatDateTime(r.paymentDate) : '—', PAYMENT_STATUS_LABELS[r.order.paymentStatus]]))}
       </body></html>`);
   };
 
@@ -206,14 +214,14 @@ export const FundTrackingSection: React.FC = () => {
         <StatCard label="Outstanding balances" value={m(totals.outstanding)} icon={Clock} tone="rose" />
         <StatCard label="Transportation collected" value={m(totals.transportReceived)} icon={Truck} tone="slate" />
       </div>
-      <p className="text-[11px] text-slate-500 -mt-1">{rangeLabel}, by order date (verified payments by confirmation date). Pending payments are customer claims not yet checked and are never counted as received.</p>
+      <p className="text-[11px] text-slate-500 -mt-1">{rangeLabel}, by order date (verified payments by confirmation date). Pending payments are customer claims not yet checked and are never counted as received.{totals.chargeExpected > 0 ? ` Bank transfer charges: ${m(totals.chargeReceived)} received of ${m(totals.chargeExpected)}, kept apart from product sales.` : ''}</p>
 
       <div className="grid sm:grid-cols-2 gap-3">
         <Card title="Product sales" icon={CircleDollarSign}>
           <dl className="grid grid-cols-3 gap-2 text-xs text-center">
             <div><dt className="text-slate-500">Expected</dt><dd className="font-extrabold tabular-nums">{m(totals.productExpected)}</dd></div>
             <div><dt className="text-slate-500">Received</dt><dd className="font-extrabold tabular-nums text-emerald-800">{m(totals.productReceived)}</dd></div>
-            <div><dt className="text-slate-500">Outstanding</dt><dd className="font-extrabold tabular-nums text-rose-700">{m(Math.max(0, totals.outstanding - totals.transportOutstanding))}</dd></div>
+            <div><dt className="text-slate-500">Outstanding</dt><dd className="font-extrabold tabular-nums text-rose-700">{m(Math.max(0, totals.outstanding - totals.transportOutstanding - totals.chargeOutstanding))}</dd></div>
           </dl>
         </Card>
         <Card title="Transportation (kept separate)" icon={Truck}>
@@ -245,7 +253,7 @@ export const FundTrackingSection: React.FC = () => {
               <div className="hidden md:block overflow-x-auto -mx-4">
                 <table className="w-full text-xs">
                   <thead><tr className="text-left text-[10px] uppercase tracking-wider text-slate-500 border-b border-amber-200">
-                    {['Transaction', 'Customer', 'Products', 'Transport', 'Expected', 'Received', 'Outstanding', 'Method · date', 'Status'].map(h => <th key={h} className="px-3 py-2 whitespace-nowrap">{h}</th>)}
+                    {['Transaction', 'Customer', 'Products', 'Transport', 'Bank charge', 'Expected', 'Received', 'Outstanding', 'Method · date', 'Status'].map(h => <th key={h} className="px-3 py-2 whitespace-nowrap">{h}</th>)}
                   </tr></thead>
                   <tbody className="divide-y divide-slate-100">
                     {shown.map(r => (
@@ -254,6 +262,7 @@ export const FundTrackingSection: React.FC = () => {
                         <td className="px-3 py-2"><p className="font-semibold">{r.order.customerName}</p><p className="text-[10px] text-slate-500">{r.order.customerPhone}</p></td>
                         <td className="px-3 py-2 tabular-nums text-right">{m(r.productAmount)}</td>
                         <td className="px-3 py-2 tabular-nums text-right">{r.order.status === 'awaiting_transport_fee' ? '—' : m(r.transport)}</td>
+                        <td className="px-3 py-2 tabular-nums text-right">{r.transferCharge ? m(r.transferCharge) : '—'}</td>
                         <td className="px-3 py-2 tabular-nums text-right font-semibold">{m(r.expected)}</td>
                         <td className="px-3 py-2 tabular-nums text-right text-emerald-800 font-semibold">{m(r.received)}</td>
                         <td className="px-3 py-2 tabular-nums text-right text-rose-700">{m(r.outstanding)}</td>
@@ -266,6 +275,7 @@ export const FundTrackingSection: React.FC = () => {
                     <td className="px-3 py-2" colSpan={2}>{shown.length} transactions</td>
                     <td className="px-3 py-2 text-right tabular-nums">{m(sum(r => r.productAmount, shown))}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{m(sum(r => r.transport, shown))}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{m(sum(r => r.transferCharge, shown))}</td>
                     <td className="px-3 py-2 text-right tabular-nums">{m(sum(r => r.expected, shown))}</td>
                     <td className="px-3 py-2 text-right tabular-nums text-emerald-800">{m(sum(r => r.received, shown))}</td>
                     <td className="px-3 py-2 text-right tabular-nums text-rose-700">{m(sum(r => r.outstanding, shown))}</td>
@@ -283,7 +293,7 @@ export const FundTrackingSection: React.FC = () => {
                       <div><p className="text-[10px] text-slate-500">Received</p><p className="font-bold tabular-nums text-emerald-800">{m(r.received)}</p></div>
                       <div><p className="text-[10px] text-slate-500">Owed</p><p className="font-bold tabular-nums text-rose-700">{m(r.outstanding)}</p></div>
                     </div>
-                    <p className="text-slate-500">Products {m(r.productAmount)} · transport {m(r.transport)} · {PAYMENT_METHOD_LABELS[r.order.paymentMethod]}{r.paymentDate ? ` · ${formatDateTime(r.paymentDate)}` : ''}</p>
+                    <p className="text-slate-500">Products {m(r.productAmount)} · transport {m(r.transport)}{r.transferCharge ? ` · bank transfer charge ${m(r.transferCharge)}` : ''} · {PAYMENT_METHOD_LABELS[r.order.paymentMethod]}{r.paymentDate ? ` · ${formatDateTime(r.paymentDate)}` : ''}</p>
                   </div>
                 ))}
               </div>
@@ -307,7 +317,7 @@ export const FundTrackingSection: React.FC = () => {
               ))}
             </div>
           )}
-          <p className="text-[11px] text-slate-500 mt-3">When an order is part-paid, the money received is split between products and transportation in proportion to the invoice.</p>
+          <p className="text-[11px] text-slate-500 mt-3">When an order is part-paid, the money received is split between products, transportation and any bank transfer charge in proportion to the invoice.</p>
         </Card>
       )}
 
@@ -321,7 +331,7 @@ export const FundTrackingSection: React.FC = () => {
             <div className="overflow-x-auto -mx-4">
               <table className="w-full text-xs">
                 <thead><tr className="text-left text-[10px] uppercase tracking-wider text-slate-500 border-b border-amber-200">
-                  {['Period', 'Payments', 'Product sales', 'Transportation', 'Total collected', 'Refunds'].map(h => <th key={h} className="px-3 py-2 whitespace-nowrap">{h}</th>)}
+                  {['Period', 'Payments', 'Product sales', 'Transportation', 'Bank charge', 'Total collected', 'Refunds'].map(h => <th key={h} className="px-3 py-2 whitespace-nowrap">{h}</th>)}
                 </tr></thead>
                 <tbody className="divide-y divide-slate-100">
                   {collections.map(c => (
@@ -330,6 +340,7 @@ export const FundTrackingSection: React.FC = () => {
                       <td className="px-3 py-2 tabular-nums">{c.count}</td>
                       <td className="px-3 py-2 tabular-nums">{m(c.product)}</td>
                       <td className="px-3 py-2 tabular-nums">{m(c.transport)}</td>
+                      <td className="px-3 py-2 tabular-nums">{m(c.charge)}</td>
                       <td className="px-3 py-2 tabular-nums font-extrabold text-emerald-800">{m(c.total)}</td>
                       <td className="px-3 py-2 tabular-nums text-violet-800">{c.refunds ? m(c.refunds) : '—'}</td>
                     </tr>

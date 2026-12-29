@@ -21,10 +21,11 @@ import {
   StoreProfile,
   UserProfile,
 } from '../types';
-import { FULFILMENT_FLOW, formatMoney, hasConfirmedPrice, nowIso, ORDER_STATUS_LABELS, PRE_PAYMENT_STATUSES, splitReceived } from '../utils/format';
+import { FULFILMENT_FLOW, formatMoney, hasConfirmedPrice, nowIso, ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PRE_PAYMENT_STATUSES, splitReceived } from '../utils/format';
 import { checkOrder } from '../utils/orderCheck';
 import { notifyOrder } from './inbox';
 import { alertStaff, cancelAlert, newOrderAlert, paymentAlert } from './staffAlerts';
+import { BANK_TRANSFER_CHARGE_LABEL, canSwitchPaymentMethod, transferChargeFor, transferChargeOf } from '../utils/transferCharge';
 import { accountDiscountLine, computeDiscount, discountEditable, DiscountRequest, originalOrderAmount } from '../utils/discounts';
 
 export class OperationError extends Error {}
@@ -145,7 +146,8 @@ export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
   // rules work out from the same record (the rules refuse the order otherwise).
   const accountLine = accountDiscountLine(await readCustomerDiscount(input.customer.id), subtotal);
   const discount = accountLine?.amount ?? 0;
-  const total = subtotal + tip - discount;
+  const bankTransferCharge = transferChargeFor(input.paymentMethod);
+  const total = subtotal + tip + bankTransferCharge - discount;
   if (input.expectedTotal !== undefined && input.expectedTotal !== total) {
     throw new OperationError('A price or discount changed while you were checking out. Please check the new total, then submit again.');
   }
@@ -166,6 +168,7 @@ export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
     subtotal,
     deliveryFee: 0,
     tip,
+    bankTransferCharge,
     discount,
     total,
     ...(accountLine ? { discountLines: [accountLine] } : {}),
@@ -183,7 +186,7 @@ export async function placeOrder(input: PlaceOrderInput): Promise<Order> {
     const recRef = doc(collection(db, 'discountRecords'));
     const record: DiscountRecord = {
       id: recRef.id, kind: 'order', action: 'auto', customerId: order.customerId, customerName: order.customerName,
-      orderId: order.id, orderNumber: order.orderNumber, originalAmount: subtotal + tip, discountAmount: discount, finalAmount: total,
+      orderId: order.id, orderNumber: order.orderNumber, originalAmount: originalOrderAmount(order), discountAmount: discount, finalAmount: total,
       lines: [accountLine], approvedBy: accountLine.approvedBy, approvedByName: accountLine.approvedByName,
       note: 'Account discount applied automatically when the order was placed.', by: input.customer.id, at: createdAt,
     };
@@ -234,7 +237,7 @@ export async function setOrderDiscount(orderId: string, requests: DiscountReques
     const { lines, total: discount } = computeDiscount(order.items, requests);
     if (discount > order.subtotal) throw new OperationError('The discount cannot be more than the products are worth.');
     const before = order.discount ?? 0;
-    const total = order.subtotal + order.deliveryFee + order.tip + (order.extraCharges ?? 0) - discount;
+    const total = order.subtotal + order.deliveryFee + order.tip + (order.extraCharges ?? 0) + transferChargeOf(order) - discount;
     if (total < (order.amountReceived ?? 0)) throw new OperationError('The new total would be less than what the customer has already paid.');
     const at = nowIso();
     const sym = '₦';
@@ -354,7 +357,7 @@ export async function setTransportFee(orderId: string, fee: number, actor: Actor
     const at = nowIso();
     if (!order.stockDeducted) reserveStock(tx, order, orderId, productRefs, productSnaps, actor, at);
 
-    const total = order.subtotal + transport + order.tip + (order.extraCharges ?? 0) - order.discount;
+    const total = order.subtotal + transport + order.tip + (order.extraCharges ?? 0) + transferChargeOf(order) - order.discount;
     const first = order.status === 'awaiting_transport_fee';
     tx.update(orderRef, {
       deliveryFee: transport,
@@ -589,6 +592,10 @@ export async function submitPayment(order: Order, input: PaymentSubmissionInput,
     if (current.status !== 'awaiting_payment' || !['pending', 'rejected', 'partial'].includes(current.paymentStatus)) {
       throw new OperationError('Payment details can be sent once the invoice is ready and before the payment is being checked.');
     }
+    // The amount to pay depends on the method, so it is changed on the order first (changePaymentMethod).
+    if (canSwitchPaymentMethod(current) && input.method !== current.paymentMethod) {
+      throw new OperationError('The way you are paying changed. Check the amount to pay, then send again.');
+    }
     const submission = {
       method: input.method,
       reference,
@@ -611,6 +618,31 @@ export async function submitPayment(order: Order, input: PaymentSubmissionInput,
     }, at);
   });
   alertStaff(paymentAlert({ ...order, paymentSubmission: { method: input.method, reference, submittedAt: at } }));
+}
+
+/**
+ * The customer changes how they will pay, before paying. The bank transfer charge is set to match the
+ * method (never added on top of itself) and the total follows, so staff always expect what the customer sees.
+ */
+export async function changePaymentMethod(orderId: string, method: PaymentMethod, customer: Actor): Promise<void> {
+  await runTransaction(db, async tx => {
+    const ref = doc(db, 'orders', orderId);
+    const snap = await tx.get(ref);
+    if (!snap.exists()) throw new OperationError('Order not found.');
+    const order = snap.data() as Order;
+    if (!canSwitchPaymentMethod(order)) throw new OperationError('The payment method can only be changed before you pay.');
+    if (order.paymentMethod === method) return;
+    const before = transferChargeOf(order);
+    const bankTransferCharge = transferChargeFor(method);
+    const total = order.total - before + bankTransferCharge;
+    const change = bankTransferCharge > before ? ` ${BANK_TRANSFER_CHARGE_LABEL} of ${formatMoney(bankTransferCharge, '₦')} added.`
+      : bankTransferCharge < before ? ` ${BANK_TRANSFER_CHARGE_LABEL} of ${formatMoney(before, '₦')} removed.` : '';
+    const at = nowIso();
+    tx.update(ref, {
+      paymentMethod: method, bankTransferCharge, total, updatedAt: at,
+      statusHistory: arrayUnion(historyEntry(customer, order.status, `Payment method changed to ${PAYMENT_METHOD_LABELS[method]}.${change} New total: ${formatMoney(total, '₦')}.`)),
+    });
+  });
 }
 
 /** Staff mark that they are checking the account ("Verification pending"). */
@@ -698,6 +730,7 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
     paymentRecord(tx, order, orderId, {
       action: 'confirmed', amount, method: input.method, reference,
       productPortion: portions.product - prior.product, transportPortion: portions.transport - prior.transport,
+      ...(transferChargeOf(order) ? { transferChargePortion: portions.transferCharge - prior.transferCharge } : {}),
       receivedAfter: after, ...(receiptNumber ? { receiptNumber } : {}),
       ...(input.note?.trim() ? { note: input.note.trim().slice(0, 500) } : {}),
       by: actor.uid, byName: actor.name,

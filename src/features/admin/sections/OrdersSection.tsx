@@ -26,6 +26,7 @@ import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../../orders/
 import { OrderDiscountEditor } from './OrderDiscountEditor';
 import { ConfirmPaymentButton, PaymentConfirmedLabel } from './ConfirmPaymentButton';
 import { formatUnits, itemCount, itemLabel, lineValue, portionOf, quantityLabel } from '../../../utils/purchaseOptions';
+import { BANK_TRANSFER_CHARGE_LABEL } from '../../../utils/transferCharge';
 import { discountEditable, orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../../utils/discounts';
 import { checkOrder } from '../../../utils/orderCheck';
 import { OrderEditor } from './OrderEditor';
@@ -81,8 +82,8 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
 
   const exportCsv = () =>
     downloadCsv(`seylat-${view}-orders.csv`, [
-      ['Order', 'Date', 'Customer', 'Phone', 'Email', 'Delivery address', 'Landmark', 'Instructions', 'Status', 'Payment', 'Payment status', 'Items', 'Products', 'Transport', 'Tip', 'Original amount', 'Discount', 'Total', 'Quantities ordered'],
-      ...list.map(o => [o.orderNumber, formatDateTime(o.createdAt), o.customerName, o.customerPhone, o.customerEmail ?? '', addressLine(o.deliveryAddress), o.deliveryAddress.landmark ?? '', o.deliveryAddress.deliveryNotes ?? '', ORDER_STATUS_LABELS[o.status], PAYMENT_METHOD_LABELS[o.paymentMethod], PAYMENT_STATUS_LABELS[o.paymentStatus], itemCount(o.items), o.subtotal, o.deliveryFee, o.tip, originalOrderAmount(o), o.discount, o.total, o.items.map(itemLabel).join('; ')]),
+      ['Order', 'Date', 'Customer', 'Phone', 'Email', 'Delivery address', 'Landmark', 'Instructions', 'Status', 'Payment', 'Payment status', 'Items', 'Products', 'Transport', 'Bank transfer charge', 'Tip', 'Original amount', 'Discount', 'Total', 'Quantities ordered'],
+      ...list.map(o => [o.orderNumber, formatDateTime(o.createdAt), o.customerName, o.customerPhone, o.customerEmail ?? '', addressLine(o.deliveryAddress), o.deliveryAddress.landmark ?? '', o.deliveryAddress.deliveryNotes ?? '', ORDER_STATUS_LABELS[o.status], PAYMENT_METHOD_LABELS[o.paymentMethod], PAYMENT_STATUS_LABELS[o.paymentStatus], itemCount(o.items), o.subtotal, o.deliveryFee, o.bankTransferCharge ?? 0, o.tip, originalOrderAmount(o), o.discount, o.total, o.items.map(itemLabel).join('; ')]),
     ]);
 
   return (
@@ -411,7 +412,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
               );
             })}
             <div className="py-2 space-y-0.5 text-slate-600">
-              <div className="flex justify-between"><span>Subtotal</span><span className="tabular-nums">{formatMoney(order.subtotal, sym)}</span></div>
+              <div className="flex justify-between"><span>Product Subtotal</span><span className="tabular-nums">{formatMoney(order.subtotal, sym)}</span></div>
               {order.discount > 0 && (
                 <>
                   {order.discount - orderLevelLines(order).reduce((s, l) => s + l.amount, 0) > 0 && (
@@ -422,10 +423,11 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
                   ))}
                 </>
               )}
-              <div className="flex justify-between"><span>Transportation</span><span className="tabular-nums">{order.status === 'awaiting_transport_fee' ? 'Not set yet' : formatMoney(order.deliveryFee, sym)}</span></div>
+              <div className="flex justify-between"><span>Delivery Fee</span><span className="tabular-nums">{order.status === 'awaiting_transport_fee' ? 'Not set yet' : formatMoney(order.deliveryFee, sym)}</span></div>
               {(order.charges ?? []).map(c => <div key={c.id} className="flex justify-between"><span>{c.label}</span><span className="tabular-nums">{formatMoney(c.amount, sym)}</span></div>)}
+              {(order.bankTransferCharge ?? 0) > 0 && <div className="flex justify-between"><span>{BANK_TRANSFER_CHARGE_LABEL}</span><span className="tabular-nums">{formatMoney(order.bankTransferCharge!, sym)}</span></div>}
               {order.tip > 0 && <div className="flex justify-between"><span>Tip</span><span className="tabular-nums">{formatMoney(order.tip, sym)}</span></div>}
-              <div className="flex justify-between font-extrabold text-slate-900 text-sm"><span>Total</span><span className="tabular-nums">{formatMoney(order.total, sym)}</span></div>
+              <div className="flex justify-between font-extrabold text-slate-900 text-sm"><span>Grand Total</span><span className="tabular-nums">{formatMoney(order.total, sym)}</span></div>
             </div>
           </div>
           {order.discount > 0 && (
@@ -508,6 +510,7 @@ const SnapshotDiff: React.FC<{ before: OrderSnapshot; after: OrderSnapshot; sym:
   const money = (label: string, x: number, y: number) => { if (x !== y) lines.push(`${label}: ${formatMoney(x, sym)} → ${formatMoney(y, sym)}`); };
   money('Transportation', before.deliveryFee, after.deliveryFee);
   money('Extra charges', before.extraCharges, after.extraCharges);
+  money(BANK_TRANSFER_CHARGE_LABEL, before.bankTransferCharge ?? 0, after.bankTransferCharge ?? 0);
   money('Discount', before.discount, after.discount);
   if (before.customerName !== after.customerName || before.customerPhone !== after.customerPhone || before.customerEmail !== after.customerEmail) lines.push(`Customer: ${before.customerName}, ${before.customerPhone} → ${after.customerName}, ${after.customerPhone}`);
   if (before.address !== after.address) lines.push(`Address: ${before.address} → ${after.address}`);

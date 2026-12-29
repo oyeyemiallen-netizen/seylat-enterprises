@@ -65,19 +65,21 @@ export function checkOrderFigures(order: Order): void {
   if (round2(order.subtotal) !== itemsSum) {
     throw new TemplateDataError(`Subtotal ${order.subtotal} does not match the items (${itemsSum})`);
   }
-  const expected = round2(order.subtotal + order.deliveryFee + order.tip - order.discount);
+  const expected = round2(order.subtotal + order.deliveryFee + order.tip + (order.extraCharges ?? 0) + (order.bankTransferCharge ?? 0) - order.discount);
   if (round2(order.total) !== expected) {
-    throw new TemplateDataError(`Total ${order.total} does not match subtotal + delivery + tip - discount (${expected})`);
+    throw new TemplateDataError(`Total ${order.total} does not match subtotal + delivery + tip + charges - discount (${expected})`);
   }
 }
 
 export function orderItemsTable(order: Order, ctx: EmailContext): string {
   checkOrderFigures(order);
-  const totals: TotalsRow[] = [{ label: 'Subtotal', value: money(order.subtotal, ctx) }];
-  totals.push({ label: 'Delivery', value: order.deliveryFee === 0 ? 'Free' : money(order.deliveryFee, ctx) });
+  const totals: TotalsRow[] = [{ label: 'Product Subtotal', value: money(order.subtotal, ctx) }];
+  totals.push({ label: 'Delivery Fee', value: order.deliveryFee === 0 ? 'Free' : money(order.deliveryFee, ctx) });
+  for (const c of order.charges ?? []) totals.push({ label: c.label, value: money(c.amount, ctx) });
+  if (order.bankTransferCharge) totals.push({ label: 'Bank Transfer Charge', value: money(order.bankTransferCharge, ctx) });
   if (order.tip > 0) totals.push({ label: 'Rider tip', value: money(order.tip, ctx) });
   if (order.discount > 0) totals.push({ label: 'Discount', value: `-${money(order.discount, ctx)}` });
-  totals.push({ label: 'Total', value: money(order.total, ctx), strong: true });
+  totals.push({ label: 'Grand Total', value: money(order.total, ctx), strong: true });
 
   return itemsTable(
     order.items.map(i => ({

@@ -67,7 +67,7 @@ export function accountDiscountLine(discount: CustomerDiscount | null | undefine
 }
 
 /** Order amount before any discount. */
-export const originalOrderAmount = (o: Pick<Order, 'subtotal' | 'deliveryFee' | 'tip' | 'extraCharges'>) => o.subtotal + o.deliveryFee + o.tip + (o.extraCharges ?? 0);
+export const originalOrderAmount = (o: Pick<Order, 'subtotal' | 'deliveryFee' | 'tip' | 'extraCharges' | 'bankTransferCharge'>) => o.subtotal + o.deliveryFee + o.tip + (o.extraCharges ?? 0) + (o.bankTransferCharge ?? 0);
 
 /** Discount on one product in an order (product-level lines only). */
 export const productDiscount = (o: Pick<Order, 'discountLines'>, productId: string) =>

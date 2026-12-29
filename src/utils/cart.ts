@@ -1,6 +1,7 @@
-import type { CartItem, CustomerDiscount, DiscountLine, Product } from '../types';
+import type { CartItem, CustomerDiscount, DiscountLine, PaymentMethod, Product } from '../types';
 import { accountDiscountLine, productsValue } from './discounts';
 import { unitsLabel, unitWord } from './purchaseOptions';
+import { transferChargeFor } from './transferCharge';
 import { isRetailSizeName } from './wholesaleUnits';
 
 export interface CartTotals {
@@ -13,6 +14,8 @@ export interface CartTotals {
   products: number;
   /** The customer's own account discount, or null. */
   discount: DiscountLine | null;
+  /** The bank transfer charge for the chosen payment method; null in the cart, where none is chosen yet. */
+  transferCharge: number | null;
   /** What the order comes to before the delivery charge, which staff set after reviewing the address. */
   payable: number;
 }
@@ -21,9 +24,10 @@ export interface CartTotals {
  * Every figure in the order summary. The cart and the checkout both use this, and placing the order is
  * refused if its total comes out different, so the three can never disagree.
  */
-export function cartTotals(cart: CartItem[], account: CustomerDiscount | null | undefined): CartTotals {
+export function cartTotals(cart: CartItem[], account: CustomerDiscount | null | undefined, method?: PaymentMethod): CartTotals {
   const products = productsValue(cart);
   const discount = accountDiscountLine(account, products);
+  const transferCharge = method ? transferChargeFor(method) : null;
   const byUnit = new Map<string, { unit: string; n: number }>();
   for (const i of cart) {
     const word = unitWord(i.product.unit);
@@ -35,7 +39,8 @@ export function cartTotals(cart: CartItem[], account: CustomerDiscount | null | 
     unitsText: [...byUnit.values()].map(u => unitsLabel(u.n, u.unit)).join(' · '),
     products,
     discount,
-    payable: products - (discount?.amount ?? 0),
+    transferCharge,
+    payable: products - (discount?.amount ?? 0) + (transferCharge ?? 0),
   };
 }
 

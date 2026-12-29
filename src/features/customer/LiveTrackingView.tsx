@@ -15,6 +15,7 @@ import { AlertsCard } from '../inbox/AlertsCard';
 import { CancelRequestCard } from './CancelRequestCard';
 import { orderRef } from '../../services/support';
 import { itemLabel, lineValue } from '../../utils/purchaseOptions';
+import { BANK_TRANSFER_CHARGE_LABEL } from '../../utils/transferCharge';
 import { orderLevelLines, orderLineLabel, productDiscount } from '../../utils/discounts';
 
 const STEP_HINTS: Record<string, string> = {
@@ -230,7 +231,7 @@ export const LiveTrackingView: React.FC = () => {
             })}
           </div>
           <div className="mt-2 pt-2 border-t border-slate-200 space-y-1 text-xs text-slate-600">
-            <div className="flex justify-between"><span>Subtotal</span><span className="tabular-nums">{storeProfile.currencySymbol}{order.subtotal.toLocaleString()}</span></div>
+            <div className="flex justify-between"><span>Product Subtotal</span><span className="tabular-nums">{storeProfile.currencySymbol}{order.subtotal.toLocaleString()}</span></div>
             {order.discount > 0 && (() => {
               const orderLines = orderLevelLines(order);
               const productOff = order.discount - orderLines.reduce((s, l) => s + l.amount, 0);
@@ -243,10 +244,11 @@ export const LiveTrackingView: React.FC = () => {
                 </>
               );
             })()}
-            <div className="flex justify-between"><span>Transportation</span><span className="tabular-nums">{order.status === 'awaiting_transport_fee' ? 'Being calculated' : `${storeProfile.currencySymbol}${order.deliveryFee.toLocaleString()}`}</span></div>
+            <div className="flex justify-between"><span>Delivery Fee</span><span className="tabular-nums">{order.status === 'awaiting_transport_fee' ? 'Being calculated' : `${storeProfile.currencySymbol}${order.deliveryFee.toLocaleString()}`}</span></div>
             {(order.charges ?? []).map(c => <div key={c.id} className="flex justify-between"><span>{c.label}</span><span className="tabular-nums">{storeProfile.currencySymbol}{c.amount.toLocaleString()}</span></div>)}
+            {(order.bankTransferCharge ?? 0) > 0 && <div className="flex justify-between"><span>{BANK_TRANSFER_CHARGE_LABEL}</span><span className="tabular-nums">{storeProfile.currencySymbol}{order.bankTransferCharge!.toLocaleString()}</span></div>}
             {order.tip > 0 && <div className="flex justify-between"><span>Rider tip</span><span className="tabular-nums">{storeProfile.currencySymbol}{order.tip.toLocaleString()}</span></div>}
-            <div className="flex justify-between font-extrabold text-sm text-slate-950 pt-1"><span>Total</span><span className="tabular-nums">{storeProfile.currencySymbol}{order.total.toLocaleString()}</span></div>
+            <div className="flex justify-between font-extrabold text-sm text-slate-950 pt-1"><span>Grand Total</span><span className="tabular-nums">{storeProfile.currencySymbol}{order.total.toLocaleString()}</span></div>
             {(order.editCount ?? 0) > 0 && <p className="text-[11px] text-slate-500 pt-1">Updated by Seylat Enterprises on {new Date(order.lastEditAt ?? order.updatedAt ?? '').toLocaleString()}.</p>}
             {(order.amountReceived ?? 0) > order.total && order.status !== 'cancelled' && <p className="text-[11px] font-semibold text-violet-800">{storeProfile.currencySymbol}{((order.amountReceived ?? 0) - order.total).toLocaleString()} is due back to you after the update.</p>}
           </div>
