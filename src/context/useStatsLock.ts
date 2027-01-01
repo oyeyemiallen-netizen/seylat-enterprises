@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onSnapshot } from 'firebase/firestore';
+import { Actor, recordAlone } from '../services/activity';
 import { openStatsSession, setStatsPassword, STATS_IDLE_MINUTES, statsLockRef, StatsLockConfig, StatsSession } from '../services/statsLock';
 
 export interface StatsLock {
@@ -16,8 +17,11 @@ export interface StatsLock {
 const IDLE_MS = STATS_IDLE_MINUTES * 60_000;
 const RENEW_MS = 5 * 60_000;
 
+const note = (actor: Actor, action: string, summary: string) =>
+  recordAlone(actor, { action, area: 'security', summary }).catch(err => console.error('Activity record', err));
+
 /** Keeps Sales Statistics locked until the password is entered; locks again on logout, inactivity or reload. */
-export function useStatsLock(person: { uid: string; name: string } | null, eligible: boolean, notify: (message: string) => void): StatsLock {
+export function useStatsLock(person: Actor | null, eligible: boolean, notify: (message: string) => void): StatsLock {
   const [config, setConfig] = useState<StatsLockConfig | null>(null);
   const [status, setStatus] = useState<StatsLock['status']>('loading');
   const [unlocked, setUnlocked] = useState(false);
@@ -96,12 +100,14 @@ export function useStatsLock(person: { uid: string; name: string } | null, eligi
     if (current.current !== uid) return void opened.end(); // signed out while it was being checked
     session.current = opened;
     setUnlocked(true);
+    if (person) note(person, 'stats_opened', 'Opened Sales Statistics with the password');
   };
 
   const setPassword = async (newPassword: string, ownerPassword: string) => {
     if (!person) return;
     await lock();
     await setStatsPassword(newPassword, ownerPassword, person);
+    note(person, 'stats_password', 'Set a new Sales Statistics password');
   };
 
   return { eligible, status, unlocked: unlocked && eligible, unlock, lock, setPassword };

@@ -19,9 +19,15 @@ const SOLD_AS: Record<string, string> = { full: 'Whole only', 'full+half': 'Whol
 const soldAs = (p: Product) => enabledPortions(p).join('+');
 
 export const ProductsSection: React.FC = () => {
-  const { allProducts, mergedProducts, productsLoaded, storeProfile, actor, runAction, can, showToast, categories, categoryLabel } = useApp();
+  const { allProducts, mergedProducts, productsLoaded, storeProfile, actor, runAction, can, may, showToast, categories, categoryLabel } = useApp();
   const sym = storeProfile.currencySymbol;
+  // Bulk changes, imports, categories and deleting belong to the normal Products permission. The single things below
+  // can also be lent to an Acting Admin one by one.
   const canEdit = can('products');
+  const canDetails = may('products.edit');
+  const canPrice = may('products.price');
+  const canShow = may('products.available');
+  const canStock = canEdit || may('stock.update');
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState<string>(ALL_CATEGORY);
   const [show, setShow] = useState<'all' | 'for-sale' | 'needs-price' | 'out-of-stock' | 'active' | 'inactive' | 'demo' | 'genuine' | 'no-image' | 'with-image' | 'retail-hidden' | 'in-parts' | 'unit-check'>('all');
@@ -91,10 +97,10 @@ export const ProductsSection: React.FC = () => {
   });
 
   const moveSelected = async () => {
-    if (!moveTarget || selected.size === 0) return;
-    const ids = [...selected];
+    if (!moveTarget || selected.size === 0 || !actor) return;
+    const moving = allProducts.filter(p => selected.has(p.id)).map(({ id, name }) => ({ id, name }));
     const label = moveTarget === UNCATEGORIZED ? UNCATEGORIZED_LABEL : categoryLabel(moveTarget);
-    const ok = await runAction(() => moveProductsToCategory(ids, moveTarget).then(() => true), `Moved ${ids.length} ${ids.length === 1 ? 'product' : 'products'} to ${label}`);
+    const ok = await runAction(() => moveProductsToCategory(moving, { id: moveTarget, label }, actor).then(() => true), `Moved ${moving.length} ${moving.length === 1 ? 'product' : 'products'} to ${label}`);
     if (ok) { setSelected(new Set()); setMoveTarget(''); }
   };
 
@@ -120,6 +126,7 @@ export const ProductsSection: React.FC = () => {
   const toggleInStock = (p: Product) => {
     if (!actor) return;
     if (!p.inStock && p.stockCount <= 0) {
+      if (!canStock) { showToast(`${p.name} has no stock. Someone who may update quantities has to add some first.`, 'info'); return; }
       setStockEdit({ id: p.id, value: '' });
       showToast(`Enter how many ${p.name} you have to mark it available`, 'info');
       return;
@@ -180,9 +187,10 @@ export const ProductsSection: React.FC = () => {
   };
 
   const removeDemo = async () => {
+    if (!actor) return;
     setConfirmDemoDelete(false);
     setImporting(true);
-    await runAction(() => deleteDemoProducts(allProducts), `Deleted ${demoCount} demo products`);
+    await runAction(() => deleteDemoProducts(allProducts, actor), `Deleted ${demoCount} demo products`);
     setImporting(false);
   };
 
@@ -191,7 +199,7 @@ export const ProductsSection: React.FC = () => {
       <SectionHeader
         title="Products & prices"
         subtitle="Changes save to the database and show in the shop immediately. Orders already placed keep their original prices."
-        actions={<div className="flex flex-wrap gap-2">{canEdit && <ImportProducts />}<Btn tone="primary" onClick={() => setEditing('new')}><Plus className="w-4 h-4" /> Add product</Btn></div>}
+        actions={<div className="flex flex-wrap gap-2">{canEdit && <ImportProducts />}{may('products.add') && <Btn tone="primary" onClick={() => setEditing('new')}><Plus className="w-4 h-4" /> Add product</Btn>}</div>}
       />
 
       {canEdit && needsPriceCount > 0 && (
@@ -305,7 +313,7 @@ export const ProductsSection: React.FC = () => {
             {shown.map(p => (
               <div key={p.id} className={`py-3 flex items-center gap-3 ${p.active === false ? 'opacity-60' : ''}`}>
                 {canEdit && <input type="checkbox" checked={selected.has(p.id)} onChange={() => toggleSelected(p.id)} aria-label={`Select ${p.name}`} className="shrink-0" />}
-                <ProductImageQuickEdit product={p} canEdit={canEdit} />
+                <ProductImageQuickEdit product={p} canEdit={canDetails} />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold text-slate-900 truncate">
                     {p.isDemo && <span className="mr-1.5 align-middle text-[9px] font-extrabold tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">DEMO</span>}
@@ -320,14 +328,14 @@ export const ProductsSection: React.FC = () => {
                         <Btn small tone="primary" type="submit">Save</Btn>
                         <Btn small tone="ghost" type="button" onClick={() => setStockEdit(null)}>×</Btn>
                       </form>
-                    ) : (
+                    ) : !canStock ? <span className="tabular-nums">{formatUnits(p.stockCount)} in stock</span> : (
                       <button onClick={() => setStockEdit({ id: p.id, value: String(p.stockCount) })} className="underline decoration-dotted underline-offset-2 hover:text-emerald-800 tabular-nums" title="Change stock quantity">{formatUnits(p.stockCount)} in stock</button>
                     )}
                     {isOutOfStock(p) && <span className="text-rose-700 font-bold">· Out of stock</span>}
                     {!hasConfirmedPrice(p) && <span className="text-amber-700 font-bold">· Needs price</span>}
                     {p.active === false && <span className="font-bold">· Hidden</span>}
                     <span className="ml-1 text-[9px] font-extrabold uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-100 text-amber-900" title="Wholesale unit">Per {wholesaleUnitOf(p)}</span>
-                    {canEdit ? (
+                    {canDetails ? (
                       <select value={soldAs(p)} onChange={e => setSoldAs(p, e.target.value)} aria-label={`How ${p.name} is sold`} title="What customers can buy" className={`max-w-full text-[11px] font-semibold pl-1.5 pr-1 py-1 rounded-lg border ${soldInParts(p) ? 'bg-emerald-100 border-emerald-300 text-emerald-900' : 'bg-white border-slate-200 text-slate-600'}`}>
                         {Object.entries(SOLD_AS).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                         {!SOLD_AS[soldAs(p)] && <option value={soldAs(p)}>{enabledPortions(p).map(x => PORTION_NAMES[x]).join(' and ')} only</option>}
@@ -344,6 +352,8 @@ export const ProductsSection: React.FC = () => {
                       <Btn small tone="primary" type="submit">Save</Btn>
                       <Btn small tone="ghost" type="button" onClick={() => setPriceEdit(null)}>×</Btn>
                     </form>
+                  ) : !canPrice ? (
+                    <span className="text-sm font-extrabold tabular-nums text-slate-900">{hasConfirmedPrice(p) ? formatMoney(p.price, sym) : 'No SP'}</span>
                   ) : (
                     hasConfirmedPrice(p) ? (
                       <button onClick={() => setPriceEdit({ id: p.id, value: String(p.price) })} className="text-sm font-extrabold tabular-nums text-slate-900 hover:text-emerald-800 underline decoration-dotted underline-offset-4 min-h-[34px]" title="Change SP (selling price)">
@@ -358,14 +368,14 @@ export const ProductsSection: React.FC = () => {
                   )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
-                  <Btn small tone="ghost" onClick={() => toggleInStock(p)} title={p.inStock && p.stockCount > 0 ? 'Mark out of stock' : 'Mark available'} aria-label={p.inStock && p.stockCount > 0 ? `Mark ${p.name} out of stock` : `Mark ${p.name} available`}>
+                  {canShow && <Btn small tone="ghost" onClick={() => toggleInStock(p)} title={p.inStock && p.stockCount > 0 ? 'Mark out of stock' : 'Mark available'} aria-label={p.inStock && p.stockCount > 0 ? `Mark ${p.name} out of stock` : `Mark ${p.name} available`}>
                     {p.inStock && p.stockCount > 0 ? <PackageX className="w-4 h-4" /> : <PackageCheck className="w-4 h-4 text-emerald-700" />}
-                  </Btn>
-                  <Btn small tone="ghost" onClick={() => toggleActive(p)} title={p.active === false ? 'Show to customers' : 'Hide from customers'} aria-label={p.active === false ? `Activate ${p.name}` : `Deactivate ${p.name}`}>
+                  </Btn>}
+                  {canShow && <Btn small tone="ghost" onClick={() => toggleActive(p)} title={p.active === false ? 'Show to customers' : 'Hide from customers'} aria-label={p.active === false ? `Activate ${p.name}` : `Deactivate ${p.name}`}>
                     {p.active === false ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
-                  </Btn>
-                  <Btn small tone="ghost" onClick={() => setEditing(p)} aria-label={`Edit ${p.name}`}><Pencil className="w-4 h-4" /></Btn>
-                  <Btn small tone="ghost" onClick={() => setDeleting(p)} aria-label={`Delete ${p.name}`}><Trash2 className="w-4 h-4 text-rose-600" /></Btn>
+                  </Btn>}
+                  {canDetails && <Btn small tone="ghost" onClick={() => setEditing(p)} aria-label={`Edit ${p.name}`}><Pencil className="w-4 h-4" /></Btn>}
+                  {canEdit && <Btn small tone="ghost" onClick={() => setDeleting(p)} aria-label={`Delete ${p.name}`}><Trash2 className="w-4 h-4 text-rose-600" /></Btn>}
                 </div>
               </div>
             ))}
@@ -392,7 +402,8 @@ export const ProductsSection: React.FC = () => {
             <Btn tone="danger" onClick={async () => {
               const p = deleting;
               setDeleting(null);
-              await runAction(() => deleteProduct(p.id), `${p.name} deleted`);
+              if (!actor) return;
+              await runAction(() => deleteProduct(p, actor), `${p.name} deleted`);
             }}>Delete permanently</Btn>
           </div>
         </Modal>

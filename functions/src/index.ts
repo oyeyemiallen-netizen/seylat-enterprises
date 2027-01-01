@@ -30,7 +30,7 @@ import { EmailMessage } from './templates/orderParts';
 import * as customerMail from './templates/customer';
 import * as adminMail from './templates/admin';
 import { AlertCategory, alertAllCustomers, alertPeople, staffWith } from './push';
-import { planStaffAlerts, StaffAlertRecord, StaffArea, staffAlertText } from './staffAlerts';
+import { OwnerAlertRecord, ownerAlertText, planStaffAlerts, StaffAlertRecord, StaffArea, staffAlertText } from './staffAlerts';
 import { AdminPermission, Order, Product, StoreProfile, UserProfile } from './types';
 
 initializeApp();
@@ -405,6 +405,11 @@ export const saveStaffAlerts = onDocumentWritten({ document: 'orders/{orderId}',
 export const pushStaffAlert = onDocumentCreated({ document: 'staffAlerts/{area}/items/{id}', database: DATABASE_ID }, async event => {
   const area = event.params.area as StaffArea;
   if (!event.data || area === 'support') return;
+  if (area === 'staff') {
+    const about = event.data.data() as OwnerAlertRecord;
+    await alertPeople(db, await staffWith(db, area), { ...ownerAlertText(about), tag: event.params.id, url: '/admin?section=access' }, area);
+    return;
+  }
   const alert = event.data.data() as StaffAlertRecord;
   await alertPeople(db, await staffWith(db, area), {
     ...staffAlertText(alert), tag: event.params.id,

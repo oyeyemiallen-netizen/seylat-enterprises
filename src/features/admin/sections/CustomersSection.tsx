@@ -1,11 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Users, Loader2, Phone, Mail, MapPin, ChevronRight, Ban, CheckCircle2 } from 'lucide-react';
-import { doc, updateDoc } from 'firebase/firestore';
 import { useApp } from '../../../context/AppContext';
 import { UserProfile } from '../../../types';
-import { db } from '../../../services/firebase';
 import { isGeneratedLoginEmail } from '../../../services/auth';
-import { formatDate, formatDateTime, formatMoney, nowIso } from '../../../utils/format';
+import { setCustomerActive } from '../../../services/operations';
+import { formatDate, formatDateTime, formatMoney } from '../../../utils/format';
 import { Btn, Card, EmptyState, Modal, SearchInput, SectionHeader, StatusBadge } from './ui';
 import { useCustomerAgreements, useCustomers } from './useAdminData';
 import { CustomerAgreementPanel } from './CustomerAgreementPanel';
@@ -15,7 +14,7 @@ import { CustomerAgreementPanel } from './CustomerAgreementPanel';
  * so nothing sensitive can be shown here.
  */
 export const CustomersSection: React.FC<{ openOrder: (id: string) => void }> = ({ openOrder }) => {
-  const { orders, storeProfile, stats: statsLock } = useApp();
+  const { orders, storeProfile, stats: statsLock, may } = useApp();
   const customers = useCustomers(true);
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<UserProfile | null>(null);
@@ -64,7 +63,7 @@ export const CustomersSection: React.FC<{ openOrder: (id: string) => void }> = (
                       <p className="text-[11px] text-slate-500 truncate">{c.phone}{c.email ? ` · ${c.email}` : ''}</p>
                     </div>
                     <div className="text-right text-[11px] text-slate-500 shrink-0 hidden sm:block">
-                      <p><strong className="text-slate-900">{s?.count ?? 0}</strong> {statsLock.unlocked ? <>orders · {formatMoney(s?.spent ?? 0, sym)}</> : 'undelivered orders'}</p>
+                      {may('customers.orders') && <p><strong className="text-slate-900">{s?.count ?? 0}</strong> {statsLock.unlocked ? <>orders · {formatMoney(s?.spent ?? 0, sym)}</> : 'undelivered orders'}</p>}
                       <p>Joined {formatDate(c.createdAt)}</p>
                     </div>
                     <ChevronRight className="w-4 h-4 text-slate-400" />
@@ -81,7 +80,7 @@ export const CustomersSection: React.FC<{ openOrder: (id: string) => void }> = (
 };
 
 const CustomerDetail: React.FC<{ customer: UserProfile; onClose: () => void; openOrder: (id: string) => void }> = ({ customer, onClose, openOrder }) => {
-  const { orders, storeProfile, runAction, can, stats } = useApp();
+  const { orders, storeProfile, runAction, can, may, actor, stats } = useApp();
   const [busy, setBusy] = useState(false);
   const agreements = useCustomerAgreements(can('discounts'));
   const agreement = agreements.data.find(a => a.customerId === customer.id) ?? null;
@@ -89,9 +88,10 @@ const CustomerDetail: React.FC<{ customer: UserProfile; onClose: () => void; ope
   const deactivated = customer.status === 'deactivated';
 
   const toggle = async () => {
+    if (!actor) return;
     setBusy(true);
     await runAction(
-      () => updateDoc(doc(db, 'users', customer.id), { status: deactivated ? 'active' : 'deactivated', updatedAt: nowIso() }),
+      () => setCustomerActive(customer, deactivated, actor),
       deactivated ? `${customer.name} can use their account again` : `${customer.name}'s account is deactivated`
     );
     setBusy(false);
@@ -115,15 +115,15 @@ const CustomerDetail: React.FC<{ customer: UserProfile; onClose: () => void; ope
           </div>
         </div>
 
-        <Btn tone={deactivated ? 'primary' : 'danger'} small disabled={busy} onClick={toggle}>
+        {can('customers') && <><Btn tone={deactivated ? 'primary' : 'danger'} small disabled={busy} onClick={toggle}>
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : deactivated ? <CheckCircle2 className="w-3.5 h-3.5" /> : <Ban className="w-3.5 h-3.5" />}
           {deactivated ? 'Reactivate account' : 'Deactivate account'}
         </Btn>
-        {!deactivated && <p className="text-[11px] text-slate-500 -mt-2">A deactivated customer is signed out and cannot log in or order until reactivated.</p>}
+        {!deactivated && <p className="text-[11px] text-slate-500 -mt-2">A deactivated customer is signed out and cannot log in or order until reactivated.</p>}</>}
 
         {can('discounts') && <CustomerAgreementPanel customer={customer} agreement={agreement} />}
 
-        <div>
+        {may('customers.orders') && <div>
           <p className="font-bold text-slate-900 mb-1.5">Order history ({theirOrders.length})</p>
           {!stats.unlocked && <p className="text-[11px] text-slate-500 mb-1.5">Delivered orders are not listed while Sales Statistics is locked.</p>}
           {theirOrders.length === 0 ? <p className="text-slate-500">No orders yet.</p> : (
@@ -136,7 +136,7 @@ const CustomerDetail: React.FC<{ customer: UserProfile; onClose: () => void; ope
               ))}
             </div>
           )}
-        </div>
+        </div>}
       </div>
     </Modal>
   );

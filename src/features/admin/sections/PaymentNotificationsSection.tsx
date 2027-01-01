@@ -19,12 +19,12 @@ export const isPaymentNotification = (o: Order) => o.paymentStatus === 'submitte
  * separate from delivery: confirming never moves an order into delivery by itself.
  */
 export const PaymentNotificationsSection: React.FC<{ openOrder: (id: string) => void }> = ({ openOrder }) => {
-  const { orders, storeProfile, can } = useApp();
+  const { orders, storeProfile, may } = useApp();
   const sym = storeProfile.currencySymbol;
   const [tab, setTab] = useState<'waiting' | 'handled'>('waiting');
   const [search, setSearch] = useState('');
   const [rejecting, setRejecting] = useState<Order | null>(null);
-  const allowed = can('payments');
+  const allowed = may('payments.view');
 
   const q = search.trim().toLowerCase();
   const match = (o: Order) => !q || [o.orderNumber, o.customerName, o.customerPhone, o.paymentSubmission?.reference].some(v => v?.toLowerCase().includes(q));
@@ -117,15 +117,17 @@ const StatusPill: React.FC<{ o: Order }> = ({ o }) => (
   </span>
 );
 
-const Actions: React.FC<{ o: Order; onReject: () => void; onOpen: () => void }> = ({ o, onReject, onOpen }) =>
-  isPaymentNotification(o) ? (
+const Actions: React.FC<{ o: Order; onReject: () => void; onOpen: () => void }> = ({ o, onReject, onOpen }) => {
+  const { may } = useApp();
+  return isPaymentNotification(o) && (may('payments.confirm') || may('payments.reject')) ? (
     <div className="flex flex-wrap gap-1.5 md:justify-end">
       <ConfirmPaymentButton order={o} compact />
-      <Btn small tone="danger" onClick={onReject}><XCircle className="w-3.5 h-3.5" /> Reject Payment</Btn>
+      {may('payments.reject') && <Btn small tone="danger" onClick={onReject}><XCircle className="w-3.5 h-3.5" /> Reject Payment</Btn>}
     </div>
   ) : (
     <div className="flex md:justify-end"><Btn small tone="ghost" onClick={onOpen}><Eye className="w-3.5 h-3.5" /> View order</Btn></div>
   );
+};
 
 /** Reject: the reason is shown to the customer, who can contact SEYLAT or send the notification again. */
 const RejectDialog: React.FC<{ order: Order; onClose: () => void }> = ({ order, onClose }) => {

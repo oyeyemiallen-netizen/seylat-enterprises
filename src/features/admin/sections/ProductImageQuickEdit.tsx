@@ -38,13 +38,14 @@ export const ProductImageQuickEdit: React.FC<{ product: Product; canEdit: boolea
   const save = async () => {
     if (!actor || !pending) return;
     setBusy(true);
-    const ok = await runAction(() => replaceProductImage(product.id, pending, actor).then(() => true), `Image saved for ${product.name}`);
+    const ok = await runAction(() => replaceProductImage(product, pending, actor).then(() => true), `Image saved for ${product.name}`);
     setBusy(false);
     if (ok) { setOpen(false); setPending(null); }
   };
   const remove = async () => {
+    if (!actor) return;
     setBusy(true);
-    const ok = await runAction(() => removeProductImage(product.id).then(() => true), `Image removed from ${product.name}`);
+    const ok = await runAction(() => removeProductImage(product, actor).then(() => true), `Image removed from ${product.name}`);
     setBusy(false);
     if (ok) setOpen(false);
   };

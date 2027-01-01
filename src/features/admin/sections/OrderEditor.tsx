@@ -41,7 +41,7 @@ const inputCls = 'w-full p-2.5 text-sm border border-slate-200 rounded-xl bg-whi
  * is saved until Save Changes.
  */
 export const OrderEditor: React.FC<Props> = props => {
-  const { storeProfile, actor, runAction, allProducts, mergedProducts, can, showToast } = useApp();
+  const { storeProfile, actor, runAction, allProducts, mergedProducts, can, may, showToast } = useApp();
   const sym = storeProfile.currencySymbol;
   const editing = props.mode === 'edit' ? props.order : null;
   const [draft, setDraft] = useState<OrderDraft>(() => (editing ? draftFromOrder(editing) : emptyDraft()));
@@ -58,11 +58,12 @@ export const OrderEditor: React.FC<Props> = props => {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
 
   // Create mode: who the order is for.
-  const [customerKind, setCustomerKind] = useState<'registered' | 'guest'>('registered');
+  const seesCustomers = can('customers') || can('discounts') || may('customers.view');
+  const [customerKind, setCustomerKind] = useState<'registered' | 'guest'>(seesCustomers ? 'registered' : 'guest');
   const [customerQuery, setCustomerQuery] = useState('');
   const [customer, setCustomer] = useState<UserProfile | null>(null);
-  const customers = useCustomers(props.mode === 'create');
-  const agreements = useCustomerAgreements(can('discounts'));
+  const customers = useCustomers(props.mode === 'create' && seesCustomers);
+  const agreements = useCustomerAgreements(can('discounts') || may('orders.edit'));
   const accountDiscounts = useCustomerDiscounts(props.mode === 'create' && can('discounts'));
 
   const itemsRef = useRef<HTMLDivElement>(null);
@@ -220,14 +221,14 @@ export const OrderEditor: React.FC<Props> = props => {
         {props.mode === 'create' && (
           <section className="p-3 rounded-2xl border border-slate-200 space-y-2">
             <p className="text-xs font-bold text-slate-900">Customer</p>
-            <div role="radiogroup" className="inline-flex rounded-xl border border-slate-200 p-0.5">
+            {seesCustomers && <div role="radiogroup" className="inline-flex rounded-xl border border-slate-200 p-0.5">
               {(['registered', 'guest'] as const).map(k => (
                 <button key={k} type="button" role="radio" aria-checked={customerKind === k} onClick={() => { setCustomerKind(k); if (k === 'guest') setCustomer(null); }}
                   className={`px-3 min-h-[34px] text-xs font-bold rounded-lg inline-flex items-center gap-1.5 ${customerKind === k ? 'bg-emerald-700 text-white' : 'text-slate-600'}`}>
                   {k === 'registered' ? <><Users className="w-3.5 h-3.5" /> Registered customer</> : <><UserPlus className="w-3.5 h-3.5" /> New customer (no account)</>}
                 </button>
               ))}
-            </div>
+            </div>}
             {customerKind === 'registered' && !customer && (
               <div>
                 <input value={customerQuery} onChange={e => setCustomerQuery(e.target.value)} placeholder="Search name, phone or email" className={inputCls} aria-label="Search customers" />

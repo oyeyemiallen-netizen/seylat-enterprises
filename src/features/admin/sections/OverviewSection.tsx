@@ -10,14 +10,18 @@ import { StatsLockScreen } from './StatsLock';
 import type { AdminSection } from '../AdminDashboard';
 
 export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrder: (id: string) => void }> = ({ go, openOrder }) => {
-  const { orders, allProducts, storeProfile, can, ordersLoaded, staffUser, stats } = useApp();
-  const customers = useCustomers(can('customers'));
+  const { orders, allProducts, storeProfile, may, ordersLoaded, staffUser, stats } = useApp();
+  const customers = useCustomers(may('customers.view'));
+  const canStock = may('stock.view');
+  const canProducts = may('products.add') || may('products.edit') || may('products.price') || may('products.available');
   const sym = storeProfile.currencySymbol;
   const threshold = storeProfile.lowStockThreshold ?? 5;
 
-  const canOrders = can('orders') || can('reports') || can('customers');
+  const canOrders = may('orders.view');
+  // Sales figures are financial. An Acting Admin sees that they are here only when the owner has allowed them.
+  const canSales = may('finance.sales') || may('finance.records');
   // Sales figures: only while Sales Statistics is unlocked. Until then delivered orders are not even loaded.
-  const showSales = canOrders && stats.unlocked;
+  const showSales = canSales && stats.unlocked;
   const sales = useMemo(() => salesSummary(orders), [orders]);
   const series = useMemo(() => dailySeries(orders, 14), [orders]);
   const top = useMemo(() => bestSellers(orders), [orders]);
@@ -39,22 +43,22 @@ export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrde
       )}
 
       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-        <StatCard label="Total products" value={allProducts.filter(p => p.active !== false).length} icon={Package} onClick={can('products') ? () => go('products') : undefined} />
-        {can('customers') && <StatCard label="Customers" value={customers.loading ? '…' : customers.data.length} icon={Users} tone="sky" onClick={() => go('customers')} />}
+        <StatCard label="Total products" value={allProducts.filter(p => p.active !== false).length} icon={Package} onClick={canProducts ? () => go('products') : undefined} />
+        {may('customers.view') && <StatCard label="Customers" value={customers.loading ? '…' : customers.data.length} icon={Users} tone="sky" onClick={() => go('customers')} />}
         {canOrders && (
           <>
-            <StatCard label="Total orders" value={showSales ? orders.length : 'Locked'} icon={ShoppingBag} tone="slate" onClick={() => go('all-orders')} />
+            {canSales && <StatCard label="Total orders" value={showSales ? orders.length : 'Locked'} icon={ShoppingBag} tone="slate" onClick={() => go('all-orders')} />}
             <StatCard label="New orders" value={pending.length} icon={Clock} tone="amber" onClick={() => go('pending-orders')} />
             <StatCard label="Active" value={active.length} icon={Truck} tone="sky" onClick={() => go('active-orders')} />
-            <StatCard label="Delivered" value={showSales ? delivered.length : 'Locked'} icon={CheckCircle2} onClick={() => go('delivered-orders')} />
+            {canSales && <StatCard label="Delivered" value={showSales ? delivered.length : 'Locked'} icon={CheckCircle2} onClick={() => go('delivered-orders')} />}
           </>
         )}
-        <StatCard label="Out of stock" value={out.length} icon={PackageX} tone="rose" onClick={can('inventory') ? () => go('inventory') : undefined} />
-        <StatCard label="Low stock" value={low.length} icon={AlertTriangle} tone="amber" onClick={can('inventory') ? () => go('inventory') : undefined} />
-        {canOrders && <StatCard label="Total sales" value={showSales ? formatMoney(sales.all.total, sym) : 'Locked'} icon={Wallet} />}
+        <StatCard label="Out of stock" value={out.length} icon={PackageX} tone="rose" onClick={canStock ? () => go('inventory') : undefined} />
+        <StatCard label="Low stock" value={low.length} icon={AlertTriangle} tone="amber" onClick={canStock ? () => go('inventory') : undefined} />
+        {canSales && <StatCard label="Total sales" value={showSales ? formatMoney(sales.all.total, sym) : 'Locked'} icon={Wallet} />}
       </div>
 
-      {canOrders && !showSales && <StatsLockScreen note="Total, daily, weekly and monthly sales, best sellers and received payments." />}
+      {canSales && !showSales && <StatsLockScreen note="Total, daily, weekly and monthly sales, best sellers and received payments." />}
 
       {showSales && (
         <div className="grid sm:grid-cols-3 gap-3">
@@ -133,7 +137,7 @@ export const OverviewSection: React.FC<{ go: (s: AdminSection) => void; openOrde
           </Card>
         )}
 
-        <Card title="Low-stock alerts" icon={AlertTriangle} actions={can('inventory') ? <button onClick={() => go('inventory')} className="text-xs font-bold text-emerald-800">Inventory</button> : undefined}>
+        <Card title="Low-stock alerts" icon={AlertTriangle} actions={canStock ? <button onClick={() => go('inventory')} className="text-xs font-bold text-emerald-800">Inventory</button> : undefined}>
           {out.length + low.length === 0 ? (
             <p className="text-xs text-slate-500">All products are well stocked.</p>
           ) : (

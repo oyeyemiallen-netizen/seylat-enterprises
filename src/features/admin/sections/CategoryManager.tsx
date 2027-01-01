@@ -12,7 +12,7 @@ import { SuggestCategories } from './SuggestCategories';
  * so a rename shows everywhere at once; deleting moves the category's products somewhere else first.
  */
 export const CategoryManager: React.FC<{ onShowCategory: (id: string) => void }> = ({ onShowCategory }) => {
-  const { categories, categoriesSaved, allProducts, runAction } = useApp();
+  const { actor, categories, categoriesSaved, allProducts, runAction } = useApp();
   const [newName, setNewName] = useState('');
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
   const [deleting, setDeleting] = useState<Category | null>(null);
@@ -24,17 +24,17 @@ export const CategoryManager: React.FC<{ onShowCategory: (id: string) => void }>
 
   const add = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (!newName.trim() || !actor) return;
     setBusy(true);
-    const ok = await runAction(() => createCategory(newName, categories, categoriesSaved).then(() => true), `Category “${newName.trim()}” created`);
+    const ok = await runAction(() => createCategory(newName, categories, categoriesSaved, actor).then(() => true), `Category “${newName.trim()}” created`);
     setBusy(false);
     if (ok) setNewName('');
   };
 
   const saveRename = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!renaming) return;
-    const ok = await runAction(() => renameCategory(renaming.id, renaming.value, categories, categoriesSaved).then(() => true), 'Category renamed');
+    if (!renaming || !actor) return;
+    const ok = await runAction(() => renameCategory(renaming.id, renaming.value, categories, categoriesSaved, actor).then(() => true), 'Category renamed');
     if (ok) setRenaming(null);
   };
 
@@ -57,8 +57,8 @@ export const CategoryManager: React.FC<{ onShowCategory: (id: string) => void }>
                 <button onClick={() => onShowCategory(c.id)} className="flex-1 min-w-0 text-left text-sm font-semibold text-slate-900 hover:text-emerald-800 truncate" title="Show its products">
                   {c.label} <span className="text-[11px] font-normal text-slate-500 tabular-nums">· {countIn(c.id)}</span>
                 </button>
-                <Btn small tone="ghost" disabled={i === 0} onClick={() => runAction(() => moveCategory(c.id, -1, categories, categoriesSaved))} aria-label={`Move ${c.label} up`}><ArrowUp className="w-3.5 h-3.5" /></Btn>
-                <Btn small tone="ghost" disabled={i === categories.length - 1} onClick={() => runAction(() => moveCategory(c.id, 1, categories, categoriesSaved))} aria-label={`Move ${c.label} down`}><ArrowDown className="w-3.5 h-3.5" /></Btn>
+                <Btn small tone="ghost" disabled={i === 0} onClick={() => actor && runAction(() => moveCategory(c.id, -1, categories, categoriesSaved, actor))} aria-label={`Move ${c.label} up`}><ArrowUp className="w-3.5 h-3.5" /></Btn>
+                <Btn small tone="ghost" disabled={i === categories.length - 1} onClick={() => actor && runAction(() => moveCategory(c.id, 1, categories, categoriesSaved, actor))} aria-label={`Move ${c.label} down`}><ArrowDown className="w-3.5 h-3.5" /></Btn>
                 <Btn small tone="ghost" onClick={() => setRenaming({ id: c.id, value: c.label })} aria-label={`Rename ${c.label}`}><Pencil className="w-3.5 h-3.5" /></Btn>
                 <Btn small tone="ghost" onClick={() => setDeleting(c)} aria-label={`Delete ${c.label}`}><Trash2 className="w-3.5 h-3.5 text-rose-600" /></Btn>
               </>
@@ -87,17 +87,18 @@ export const CategoryManager: React.FC<{ onShowCategory: (id: string) => void }>
 };
 
 const DeleteCategoryModal: React.FC<{ category: Category; count: number; onClose: () => void }> = ({ category, count, onClose }) => {
-  const { categories, categoriesSaved, allProducts, runAction } = useApp();
+  const { actor, categories, categoriesSaved, allProducts, runAction } = useApp();
   const [moveTo, setMoveTo] = useState(UNCATEGORIZED);
   const [busy, setBusy] = useState(false);
   const others = categories.filter(c => c.id !== category.id);
 
   const confirm = async () => {
+    if (!actor) return;
     setBusy(true);
-    const ids = allProducts.filter(p => p.category === category.id).map(p => p.id);
+    const moving = allProducts.filter(p => p.category === category.id).map(({ id, name }) => ({ id, name }));
     const target = moveTo === UNCATEGORIZED ? UNCATEGORIZED_LABEL : others.find(c => c.id === moveTo)?.label;
     const ok = await runAction(
-      () => deleteCategory(category.id, ids, moveTo, categories, categoriesSaved).then(() => true),
+      () => deleteCategory(category.id, moving, { id: moveTo, label: target ?? moveTo }, categories, categoriesSaved, actor).then(() => true),
       count ? `“${category.label}” deleted; ${count} products moved to ${target}` : `“${category.label}” deleted`
     );
     setBusy(false);

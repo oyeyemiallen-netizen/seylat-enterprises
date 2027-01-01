@@ -3,19 +3,20 @@ import { BarChart3, Download, Tag } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { formatUnits } from '../../../utils/purchaseOptions';
 import { downloadCsv, formatDateTime, formatMoney, PAYMENT_METHOD_LABELS } from '../../../utils/format';
+import { performedBy } from '../../../utils/delegation';
 import { PaymentMethod } from '../../../types';
 import { Btn, Card, SectionHeader } from './ui';
 import { bestSellers, dailySeries, salesSummary } from './metrics';
 import { usePriceHistory } from './useAdminData';
 
 export const ReportsSection: React.FC = () => {
-  const { orders, storeProfile, can } = useApp();
+  const { orders, storeProfile, can, may } = useApp();
   const sym = storeProfile.currencySymbol;
   const [days, setDays] = useState<7 | 30 | 90>(30);
   const sales = useMemo(() => salesSummary(orders), [orders]);
   const series = useMemo(() => dailySeries(orders, days), [orders, days]);
   const top = useMemo(() => bestSellers(orders, 15), [orders]);
-  const prices = usePriceHistory(can('products') || can('reports'), 100);
+  const prices = usePriceHistory(can('reports') || may('products.price'), 100);
 
   const periodTotal = series.reduce((s, d) => s + d.total, 0);
   const periodCount = series.reduce((s, d) => s + d.count, 0);
@@ -95,7 +96,7 @@ export const ReportsSection: React.FC = () => {
               <div key={p.id} className="py-1.5 flex flex-wrap justify-between gap-2">
                 <span className="font-semibold">{p.productName}</span>
                 <span className="tabular-nums">{formatMoney(p.oldPrice, sym)} → <strong>{formatMoney(p.newPrice, sym)}</strong></span>
-                <span className="text-slate-500">{formatDateTime(p.at)} · {p.byName}</span>
+                <span className="text-slate-500">{formatDateTime(p.at)} · {performedBy(p.byName, p.byRole)}</span>
               </div>
             ))}
           </div>

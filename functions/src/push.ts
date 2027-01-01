@@ -5,7 +5,8 @@
 import type { Firestore, QueryDocumentSnapshot } from 'firebase-admin/firestore';
 import { getMessaging, MulticastMessage } from 'firebase-admin/messaging';
 import * as logger from 'firebase-functions/logger';
-import type { AdminPermission, UserProfile } from './types';
+import type { StaffArea } from './staffAlerts';
+import type { UserProfile } from './types';
 
 export interface Alert {
   title: string;
@@ -43,7 +44,7 @@ async function send(devices: QueryDocumentSnapshot[], alert: Alert, silent = fal
 }
 
 /** What a person can make quiet (see AlertCategory in the web app). null: always sent, e.g. about money. */
-export type AlertCategory = 'orders' | 'chat' | 'announcements' | 'payments' | 'support' | 'reminders' | null;
+export type AlertCategory = 'orders' | 'chat' | 'announcements' | 'payments' | 'support' | 'reminders' | 'staff' | null;
 
 /** Leaves out people who made this category quiet, and sends without a sound to those who switched sounds off. */
 async function sendAsWished(db: Firestore, devices: QueryDocumentSnapshot[], alert: Alert, category: AlertCategory): Promise<number> {
@@ -80,13 +81,23 @@ export async function alertAllCustomers(db: Firestore, alert: Alert): Promise<nu
   }
 }
 
-/** Active staff who look after this area. */
-export async function staffWith(db: Firestore, area: AdminPermission): Promise<string[]> {
+/** The temporary permission that lets an Acting Admin see an area's alerts. Alerts about staff are for the owner only. */
+const LENT: Record<Exclude<StaffArea, 'staff'>, string> = { orders: 'orders.view', payments: 'payments.view', support: 'customers.reply' };
+
+function looksAfter(u: UserProfile, area: StaffArea, now: number): boolean {
+  if (u.role === 'owner') return true;
+  if (area === 'staff') return false;
+  const d = u.delegation;
+  return (u.permissions ?? []).includes(area) || (d !== undefined && d.startsAt <= now && now < d.endsAt && d.permissions.includes(LENT[area]));
+}
+
+/** Active staff who look after this area at the moment. */
+export async function staffWith(db: Firestore, area: StaffArea, now = Date.now()): Promise<string[]> {
   const snap = await db.collection('users').where('role', 'in', ['owner', 'admin']).get();
   return snap.docs
     .filter(d => {
       const u = d.data() as UserProfile;
-      return u.status === 'active' && (u.role === 'owner' || (u.permissions ?? []).includes(area));
+      return u.status === 'active' && looksAfter(u, area, now);
     })
     .map(d => d.id);
 }

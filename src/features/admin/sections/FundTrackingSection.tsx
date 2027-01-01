@@ -67,10 +67,10 @@ function toRow(o: Order, records: PaymentRecord[]): FundRow {
  * inventory. Only staff-confirmed payments count as received; customer claims never do.
  */
 export const FundTrackingSection: React.FC = () => {
-  const { orders, storeProfile, can, ordersLoaded } = useApp();
+  const { orders, storeProfile, may, ordersLoaded } = useApp();
   const sym = storeProfile.currencySymbol || '₦';
   const m = (n: number) => formatMoney(n, sym);
-  const allowed = can('payments') || can('reports');
+  const allowed = may('finance.records');
   const ledger = usePaymentRecords(allowed);
   const [period, setPeriod] = useState<Period>('month');
   const [from, setFrom] = useState('');

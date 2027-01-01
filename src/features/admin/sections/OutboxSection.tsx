@@ -3,6 +3,7 @@ import { BellRing, Loader2, Megaphone, Search, Send, Users, X } from 'lucide-rea
 import { useApp } from '../../../context/AppContext';
 import { AnnouncementKind, InboxChannel, SentMessage, SupportProductRef } from '../../../types';
 import { newMessageId, sendToCustomers, watchSent } from '../../../services/inbox';
+import { recordAlone } from '../../../services/activity';
 import { productRef } from '../../../services/support';
 import { ProductImage } from '../../../components/ProductImage';
 import { ANNOUNCEMENT_KINDS, announcementLabel, MAX_BODY, MAX_PRODUCTS, MAX_RECIPIENTS, MAX_TITLE } from '../../../utils/notices';
@@ -148,7 +149,12 @@ const Composer: React.FC<{ channel: InboxChannel }> = ({ channel }) => {
     locked.current = true;
     setBusy(true);
     const ok = await runAction(
-      () => sendToCustomers({ id: id.current, channel, kind: channel === 'announcements' ? kind : 'custom', title, body, products, recipients: everyone ? null : people }, actor).then(() => true),
+      () => sendToCustomers({ id: id.current, channel, kind: channel === 'announcements' ? kind : 'custom', title, body, products, recipients: everyone ? null : people }, actor)
+        .then(() => recordAlone(actor, {
+          action: channel === 'announcements' ? 'announcement_sent' : 'notification_sent', area: 'messages',
+          summary: `Sent “${title.trim()}” to ${everyone ? 'every customer' : people.length === 1 ? people[0].name : `${people.length} customers`}`,
+        }).catch(err => console.error('Activity record', err)))
+        .then(() => true),
       channel === 'announcements' ? 'Announcement sent' : 'Notification sent'
     );
     locked.current = false;

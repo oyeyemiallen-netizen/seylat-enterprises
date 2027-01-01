@@ -1,4 +1,4 @@
-import { arrayUnion, collection, doc, runTransaction, setDoc, deleteDoc, DocumentReference } from 'firebase/firestore';
+import { arrayUnion, collection, doc, runTransaction, writeBatch, DocumentReference } from 'firebase/firestore';
 import { db } from './firebase';
 import {
   CartItem,
@@ -15,7 +15,8 @@ import {
   UserProfile,
 } from '../types';
 import { countOf, formatUnits, isQuarterStep, lineValue, portionOf } from '../utils/purchaseOptions';
-import { Actor, historyEntry, inventoryEntry, newOrderNumber, OperationError, reserveStock } from './operations';
+import { aboutOrder, Actor, historyEntry, inventoryEntry, newOrderNumber, OperationError, reserveStock } from './operations';
+import { attempt, recordActivity, signedBy } from './activity';
 import { notifyOrder } from './inbox';
 import { computeDiscount, DiscountRequest, originalOrderAmount } from '../utils/discounts';
 import { transferChargeAfterEdit, transferChargeFor } from '../utils/transferCharge';
@@ -195,7 +196,7 @@ function customerNote(totals: { total: number }, impact: { received: number; bal
  */
 export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: Actor): Promise<void> {
   if (draft.reason.trim().length < 3) throw new OperationError('Say briefly why the order is being changed.');
-  const { changed, text } = await runTransaction(db, async tx => {
+  const { changed, text } = await attempt(actor, { action: 'order_edited', area: 'orders', summary: 'Edit an order', orderId, reason: draft.reason.trim() }, () => runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
@@ -241,13 +242,17 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
     if (JSON.stringify(oldSnap) === JSON.stringify(newSnap) && !linesChanged && draft.paymentMethod === order.paymentMethod) throw new OperationError('Nothing changed.');
 
     const at = nowIso();
+    const activityId = recordActivity(tx, actor, {
+      action: 'order_edited', area: 'orders', ...aboutOrder(order), reason: draft.reason.trim(), summary: `Edited order ${order.orderNumber}`,
+      ...describeOrderChange(oldSnap, newSnap),
+    });
     productSnaps.forEach((ps, k) => {
       if (!ps.exists()) return;
       const id = changedIds[k];
       const p = ps.data() as { id: string; name: string; stockCount: number };
       const delta = (after.get(id)?.qty ?? 0) - (before.get(id)?.qty ?? 0);
       const next = p.stockCount - delta;
-      tx.update(productRefs[k], { stockCount: next, inStock: next > 0, stockUpdatedAt: at, updatedAt: at });
+      tx.update(productRefs[k], { stockCount: next, inStock: next > 0, stockUpdatedAt: at, updatedAt: at, activityId });
       const log = inventoryEntry(actor, { id, name: p.name }, delta > 0 ? 'order_deduction' : 'order_restoration', p.stockCount, next, {
         orderId, orderNumber: order.orderNumber, reason: `Order edited: ${delta > 0 ? `${formatUnits(delta)} added` : `${formatUnits(-delta)} removed`}`,
       });
@@ -278,7 +283,7 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
       lastEditByName: actor.name,
       updatedAt: at,
     }));
-    tx.update(ref, { ...changes, statusHistory: arrayUnion(historyEntry(actor, order.status, customerNote(totals, impact))) });
+    tx.update(ref, { ...changes, activityId, statusHistory: arrayUnion(historyEntry(actor, order.status, customerNote(totals, impact))) });
 
     if (linesChanged || totals.discount !== order.discount) {
       const recRef = doc(collection(db, 'discountRecords'));
@@ -286,7 +291,7 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
         id: recRef.id, kind: 'order', action: totals.discount === 0 ? 'removed' : (order.discount ?? 0) === 0 ? 'applied' : 'changed',
         customerId: order.customerId, customerName: draft.customerName.trim(), orderId, orderNumber: order.orderNumber,
         originalAmount: originalOrderAmount(totals), discountAmount: totals.discount, finalAmount: totals.total,
-        lines: totals.discountLines, approvedBy: actor.uid, approvedByName: actor.name, by: actor.uid, at,
+        lines: totals.discountLines, approvedBy: actor.uid, approvedByName: actor.name, by: actor.uid, ...(actor.role === 'acting' ? { byRole: 'acting' as const } : {}), at,
         note: `Order edited: ${draft.reason.trim().slice(0, 250)}`,
       };
       tx.set(recRef, JSON.parse(JSON.stringify(record)));
@@ -298,13 +303,25 @@ export async function saveOrderEdit(orderId: string, draft: OrderDraft, actor: A
       amountReceived: impact.received, balanceDue: impact.balanceDue, refundDue: impact.refundDue,
     }, actor, at);
     return { changed: { ...order, total: totals.total } as Order, text: customerNote(totals, impact) };
-  });
+  }));
   notifyOrder(changed, 'order_updated', text.replace('Your order was', `Order ${changed.orderNumber} was`));
+}
+
+/** What an edit changed, in words: the lines and amounts that differ, before and after. */
+function describeOrderChange(before: OrderSnapshot, after: OrderSnapshot): { before: string; after: string } {
+  const line = (s: OrderSnapshot, name: string) => s.items.filter(i => i.name === name).map(i => `${formatUnits(i.quantity)} × ${name} at ${formatMoney(i.price, '₦')}`).join(' + ') || `no ${name}`;
+  const names = [...new Set([...before.items, ...after.items].map(i => i.name))].filter(n => line(before, n) !== line(after, n));
+  const amounts = ([['deliveryFee', 'Transportation'], ['extraCharges', 'Extra charges'], ['discount', 'Discount'], ['total', 'Total']] as const).filter(([k]) => before[k] !== after[k]);
+  const details = ([['customerName', 'Customer'], ['customerPhone', 'Phone'], ['address', 'Address']] as const).filter(([k]) => before[k] !== after[k]);
+  const words = (s: OrderSnapshot) => [
+    ...amounts.map(([k, w]) => `${w} ${formatMoney(s[k], '₦')}`), ...names.map(n => line(s, n)), ...details.map(([k, w]) => `${w}: ${s[k]}`),
+  ].join('; ');
+  return { before: words(before), after: words(after) };
 }
 
 function writeEditRecord(
   tx: { set: (ref: DocumentReference, data: object) => unknown },
-  data: Omit<OrderEditRecord, 'id' | 'by' | 'byName' | 'at'>,
+  data: Omit<OrderEditRecord, 'id' | 'by' | 'byName' | 'byRole' | 'at'>,
   actor: Actor,
   at: string
 ) {
@@ -313,7 +330,7 @@ function writeEditRecord(
     ...data,
     reason: data.reason.trim().slice(0, 500),
     overrides: data.overrides.map(o => o.slice(0, 200)).slice(0, 60),
-    id: ref.id, by: actor.uid, byName: actor.name, at,
+    id: ref.id, ...signedBy(actor), at,
   };
   tx.set(ref, JSON.parse(JSON.stringify(record)));
 }
@@ -363,7 +380,7 @@ export async function createStaffOrder(draft: OrderDraft, customer: OrderCustome
     paymentStatus: 'pending',
     estimatedDeliveryTimeMinutes: Math.round((store.estimatedDeliveryMin + store.estimatedDeliveryMax) / 2),
     statusHistory: [{
-      status: invoiced ? 'awaiting_payment' : 'awaiting_transport_fee', at, by: actor.uid, byName: actor.name,
+      status: invoiced ? 'awaiting_payment' : 'awaiting_transport_fee', at, ...signedBy(actor),
       note: invoiced
         ? `Order created for you by Seylat Enterprises. Your invoice is ready: please pay ${formatMoney(totals.total, '₦')}.`
         : 'Order created for you by Seylat Enterprises. The transportation cost will be added after your address is reviewed.',
@@ -375,19 +392,22 @@ export async function createStaffOrder(draft: OrderDraft, customer: OrderCustome
     ...(invoiced ? { transportFeeSetAt: at, transportFeeSetBy: actor.uid, transportFeeSetByName: actor.name, invoiceIssuedAt: at } : {}),
   };
 
-  await runTransaction(db, async tx => {
-    if (invoiced) {
-      const productRefs = items.map(i => doc(db, 'products', i.product.id));
-      const productSnaps = await Promise.all(productRefs.map(r => tx.get(r)));
-      reserveStock(tx, order, order.id, productRefs, productSnaps, actor, at);
-    }
-    tx.set(ref, JSON.parse(JSON.stringify(order)));
+  const entry = {
+    action: 'order_created', area: 'orders' as const, ...aboutOrder(order), reason: draft.reason.trim(),
+    summary: `Created order ${order.orderNumber} for ${order.customerName}`, after: `${items.length} ${items.length === 1 ? 'product' : 'products'}, total ${formatMoney(order.total, '₦')}`,
+  };
+  await attempt(actor, entry, () => runTransaction(db, async tx => {
+    const productRefs = invoiced ? items.map(i => doc(db, 'products', i.product.id)) : [];
+    const productSnaps = await Promise.all(productRefs.map(r => tx.get(r)));
+    const activityId = recordActivity(tx, actor, entry);
+    if (invoiced) reserveStock(tx, order, order.id, productRefs, productSnaps, actor, at, activityId);
+    tx.set(ref, { ...JSON.parse(JSON.stringify(order)), activityId });
     if (order.discount > 0) {
       const recRef = doc(collection(db, 'discountRecords'));
       const record: DiscountRecord = {
         id: recRef.id, kind: 'order', action: 'applied', customerId, customerName: order.customerName, orderId: order.id, orderNumber: order.orderNumber,
         originalAmount: originalOrderAmount(order), discountAmount: order.discount, finalAmount: order.total, lines: order.discountLines,
-        approvedBy: actor.uid, approvedByName: actor.name, by: actor.uid, at, note: 'Order created by staff.',
+        approvedBy: actor.uid, approvedByName: actor.name, by: actor.uid, ...(actor.role === 'acting' ? { byRole: 'acting' as const } : {}), at, note: 'Order created by staff.',
       };
       tx.set(recRef, JSON.parse(JSON.stringify(record)));
     }
@@ -396,7 +416,7 @@ export async function createStaffOrder(draft: OrderDraft, customer: OrderCustome
       after: snapshotOf(order), stockChanges: invoiced ? [...qtyMap(items)].map(([productId, v]) => ({ productId, productName: v.name, delta: -v.qty })) : [],
       overrides: draft.overrides, amountReceived: 0, balanceDue: order.total, refundDue: 0,
     }, actor, at);
-  });
+  }));
   notifyOrder(order, invoiced ? 'awaiting_payment' : 'order_placed');
   return order;
 }
@@ -423,9 +443,18 @@ export async function saveCustomerAgreement(
     updatedBy: actor.uid,
     updatedByName: actor.name,
   };
-  await setDoc(doc(db, 'customerAgreements', customer.id), agreement);
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'customerAgreements', customer.id), agreement);
+  recordActivity(batch, actor, {
+    action: 'customer_agreement', area: 'customers', customerName: customer.name, summary: `Saved the special arrangement for ${customer.name}`,
+    after: `${specialPrices.length} special prices, ${limits.length} quantity limits`,
+  });
+  await batch.commit();
 }
 
-export async function removeCustomerAgreement(customerId: string): Promise<void> {
-  await deleteDoc(doc(db, 'customerAgreements', customerId));
+export async function removeCustomerAgreement(customer: Pick<UserProfile, 'id' | 'name'>, actor: Actor): Promise<void> {
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'customerAgreements', customer.id));
+  recordActivity(batch, actor, { action: 'customer_agreement', area: 'customers', customerName: customer.name, summary: `Removed the special arrangement for ${customer.name}` });
+  await batch.commit();
 }

@@ -7,6 +7,7 @@ import { formatUnits, isQuarterStep } from '../../../utils/purchaseOptions';
 import { formatDateTime, formatMoney, toTime } from '../../../utils/format';
 import { Btn, Card, EmptyState, Modal, SearchInput, SectionHeader } from './ui';
 import { lowStockOf, outOfStockOf } from './metrics';
+import { performedBy } from '../../../utils/delegation';
 import { useInventoryLog } from './useAdminData';
 
 const MOVEMENT_LABELS: Record<InventoryMovementType, string> = {
@@ -19,14 +20,16 @@ const MOVEMENT_LABELS: Record<InventoryMovementType, string> = {
 };
 
 export const InventorySection: React.FC = () => {
-  const { allProducts, storeProfile, can, categoryLabel } = useApp();
+  const { allProducts, storeProfile, may, categoryLabel } = useApp();
   const sym = storeProfile.currencySymbol;
   const threshold = storeProfile.lowStockThreshold ?? 5;
   const [tab, setTab] = useState<'all' | 'low' | 'out' | 'history'>('all');
   const [search, setSearch] = useState('');
   const [adjusting, setAdjusting] = useState<{ product: Product; kind: StockAdjustment } | null>(null);
   const [historyFor, setHistoryFor] = useState<Product | null>(null);
-  const canAdjust = can('inventory');
+  const canUpdate = may('stock.update');
+  const canReceive = canUpdate || may('stock.receive');
+  const canSeeHistory = may('stock.history');
   const log = useInventoryLog(tab === 'history');
 
   const low = lowStockOf(allProducts, threshold);
@@ -57,7 +60,7 @@ export const InventorySection: React.FC = () => {
           ['low', `Low stock (${low.length})`],
           ['out', `Out of stock (${out.length})`],
           ['history', 'Movement history'],
-        ] as const).map(([id, label]) => (
+        ] as const).filter(([id]) => id !== 'history' || canSeeHistory).map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
             className={`px-3.5 min-h-[38px] text-xs font-bold rounded-xl whitespace-nowrap ${tab === id ? 'bg-emerald-700 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>
             {label}
@@ -105,14 +108,16 @@ export const InventorySection: React.FC = () => {
                           <td className="px-2 py-2.5 text-slate-500">{formatDateTime(p.stockUpdatedAt ?? p.updatedAt)}</td>
                           <td className="px-4 py-2.5">
                             <div className="flex justify-end gap-1">
-                              {canAdjust && (
-                                <>
+                              {canReceive && (
                                   <Btn small tone="ghost" title="Add stock" aria-label={`Add stock to ${p.name}`} onClick={() => setAdjusting({ product: p, kind: 'restock' })}><PackagePlus className="w-4 h-4 text-emerald-700" /></Btn>
+                              )}
+                              {canUpdate && (
+                                <>
                                   <Btn small tone="ghost" title="Reduce stock" aria-label={`Reduce stock of ${p.name}`} onClick={() => setAdjusting({ product: p, kind: 'reduction' })}><PackageMinus className="w-4 h-4 text-amber-700" /></Btn>
                                   <Btn small tone="ghost" title="Correct count" aria-label={`Correct stock of ${p.name}`} onClick={() => setAdjusting({ product: p, kind: 'correction' })}><Wrench className="w-4 h-4" /></Btn>
                                 </>
                               )}
-                              <Btn small tone="ghost" title="History" aria-label={`Stock history of ${p.name}`} onClick={() => setHistoryFor(p)}><History className="w-4 h-4" /></Btn>
+                              {canSeeHistory && <Btn small tone="ghost" title="History" aria-label={`Stock history of ${p.name}`} onClick={() => setHistoryFor(p)}><History className="w-4 h-4" /></Btn>}
                             </div>
                           </td>
                         </tr>
@@ -155,7 +160,7 @@ const MovementTable: React.FC<{ entries: import('../../../types').InventoryTrans
             <td className={`px-2 py-2 text-right tabular-nums font-bold ${e.delta < 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{e.delta > 0 ? '+' : ''}{formatUnits(e.delta)}</td>
             <td className="px-2 py-2 text-right tabular-nums">{formatUnits(e.before)} → {formatUnits(e.after)}</td>
             <td className="px-2 py-2 text-slate-600">{e.reason}</td>
-            <td className="px-4 py-2 text-slate-600">{e.byName}</td>
+            <td className="px-4 py-2 text-slate-600">{performedBy(e.byName, e.byRole)}</td>
           </tr>
         ))}
       </tbody>

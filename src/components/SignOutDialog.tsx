@@ -2,13 +2,14 @@ import React, { useEffect, useState } from 'react';
 import { LogOut, Loader2, Repeat, ShieldCheck, UserRound } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { staffRoleLabel } from '../types';
+import { ACTING_LABEL } from '../utils/delegation';
 
 /**
  * Confirmation before signing out (or switching account). Signing out clears only this device's
  * sign-in; the account, orders, addresses and business data are untouched.
  */
 export const SignOutDialog: React.FC = () => {
-  const { signOutRequest, cancelSignOut, confirmSignOut, currentUser, staffUser } = useApp();
+  const { signOutRequest, cancelSignOut, confirmSignOut, currentUser, staffUser, acting } = useApp();
   const [busy, setBusy] = useState(false);
   const person = staffUser ?? currentUser;
 
@@ -52,7 +53,7 @@ export const SignOutDialog: React.FC = () => {
           </span>
           <div className="min-w-0">
             <p className="text-sm font-bold text-slate-900 truncate">{person.name}</p>
-            <p className="text-[11px] font-semibold text-emerald-800">{staffRoleLabel(person)}</p>
+            <p className="text-[11px] font-semibold text-emerald-800">{acting ? ACTING_LABEL : staffRoleLabel(person)}</p>
           </div>
         </div>
 

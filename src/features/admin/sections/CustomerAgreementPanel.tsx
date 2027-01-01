@@ -52,8 +52,9 @@ export const CustomerAgreementPanel: React.FC<{ customer: UserProfile; agreement
   };
 
   const remove = async () => {
+    if (!actor) return;
     setBusy(true);
-    await runAction(() => removeCustomerAgreement(customer.id), `Special arrangement removed for ${customer.name}`);
+    await runAction(() => removeCustomerAgreement(customer, actor), `Special arrangement removed for ${customer.name}`);
     setBusy(false);
   };
 

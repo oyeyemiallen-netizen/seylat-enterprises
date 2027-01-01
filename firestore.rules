@@ -3,6 +3,8 @@ rules_version = '2';
 // SEYLAT role-based access control.
 // Roles live in users/{uid}.role: 'customer', 'admin' or 'owner'.
 // Admins get only the areas listed in users/{uid}.permissions; the owner has every permission.
+// An Acting Admin also gets the single permissions in users/{uid}.delegation, which only the owner writes, and
+// only between its start and end time. Google's clock decides, so access ends on time even if every app is closed.
 // Every rule below is checked by Firestore on Google's servers, so hiding a button in the app
 // is never the only protection.
 service cloud.firestore {
@@ -28,37 +30,81 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(id);
     }
 
-    function hasProfile() {
-      return signedIn() && exists(userPath(uid()));
-    }
-
     function me() {
       return get(userPath(uid())).data;
     }
 
+    // What an Acting Admin may do at this moment, from their profile. Nothing before the start or after the end.
+    function actingItems(person) {
+      let d = person.get('delegation', {});
+      return d.get('startsAt', 0) <= request.time.toMillis() && request.time.toMillis() < d.get('endsAt', 0)
+        ? d.permissions : [];
+    }
+
+    // Everything the signed-in person may do: 'owner', or an admin's areas ('orders') together with any
+    // temporary permissions ('orders.cancel'). Empty for customers and deactivated accounts.
+    function access() {
+      let p = me();
+      return p.status != 'active' ? []
+        : (p.role == 'owner' ? ['owner']
+          : (p.role == 'admin' ? p.get('permissions', []).concat(actingItems(p)) : []));
+    }
+
+    // Owner, or an admin holding any of these.
+    function has(list) {
+      return signedIn() && access().hasAny(list.concat(['owner']));
+    }
+
+    function can(area) {
+      return has([area]);
+    }
+
     function isActive() {
-      return hasProfile() && me().status == 'active';
+      return signedIn() && me().status == 'active';
     }
 
     function isOwner() {
       return isActive() && me().role == 'owner';
     }
 
-    function isAdmin() {
-      return isActive() && me().role == 'admin';
-    }
-
     function isStaff() {
-      return isOwner() || isAdmin();
+      return isActive() && me().role in ['admin', 'owner'];
     }
 
     function isCustomer() {
       return isActive() && me().role == 'customer';
     }
 
-    // Owner, or an admin the owner granted this area to.
-    function can(area) {
-      return isOwner() || (isAdmin() && me().permissions is list && area in me().permissions);
+    // Signed in, or proved who they are again, within the last five minutes. Asked for before the most
+    // sensitive changes, so an owner session left open on a desk is not enough to make them.
+    function recentSignIn() {
+      return request.time.toMillis() / 1000 - request.auth.token.auth_time < 300;
+    }
+
+    // ---- Staff activity record --------------------------------------
+    function activityPath(id) {
+      return /databases/$(database)/documents/staffActivity/$(id);
+    }
+
+    // A change made by staff is accepted only together with its own new line in the activity record, signed
+    // by the same person. The owner is trusted (the app records their changes in the same way).
+    function recorded(a) {
+      return 'owner' in a || isMyNewLine(getAfter(activityPath(incoming().activityId)).data);
+    }
+
+    function isMyNewLine(log) {
+      return log.by == uid() && log.at == request.time && log.result == 'success';
+    }
+
+    // For an order, the line must be about that order.
+    function orderRecorded(a) {
+      return 'owner' in a || (recorded(a) && getAfter(activityPath(incoming().activityId)).data.orderId == incoming().id);
+    }
+
+    // For a price, it must be a price change of that product.
+    function priceRecorded(a) {
+      return 'owner' in a || same('price') || (getAfter(activityPath(incoming().activityId)).data.action == 'price_changed'
+        && getAfter(activityPath(incoming().activityId)).data.productId == incoming().id);
     }
 
     // ---- Sales Statistics password ----------------------------------
@@ -67,7 +113,7 @@ service cloud.firestore {
     // member's current sign-in (statsUnlocks/{uid}_{auth_time}). Delivered orders and the payment ledger,
     // which every sales figure is worked out from, are readable by staff only while a permit is valid.
     function mayUnlockStats() {
-      return can('reports') || can('payments');
+      return has(['reports', 'payments', 'finance.sales', 'finance.records']);
     }
 
     function statsLockPath() {
@@ -140,11 +186,11 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if signedIn() && (uid() == userId || isOwner() || can('customers')
-        || (can('discounts') && resource.data.role == 'customer'));
+      allow get: if signedIn() && (uid() == userId || can('customers')
+        || (resource.data.role == 'customer' && has(['discounts', 'customers.view'])));
 
       // Admins with the customers (or discounts) area may list customers only; the owner may list everyone.
-      allow list: if isOwner() || ((can('customers') || can('discounts')) && resource.data.role == 'customer');
+      allow list: if isOwner() || (resource.data.role == 'customer' && has(['customers', 'discounts', 'customers.view']));
 
       allow create: if signedIn() && isValidNewProfile(userId) && (
         // Public registration can only ever create a customer for yourself.
@@ -152,8 +198,8 @@ service cloud.firestore {
           && !('permissions' in incoming()) && !('staffRole' in incoming()))
         // The business owner's verified Google account sets up the owner profile once.
         || (uid() == userId && incoming().role == 'owner' && isBootstrapOwnerEmail())
-        // Only the owner creates admin profiles.
-        || (isOwner() && uid() != userId && incoming().role == 'admin' && incoming().permissions is list)
+        // Only the owner creates admin profiles, after proving who they are again.
+        || (isOwner() && recentSignIn() && uid() != userId && incoming().role == 'admin' && incoming().permissions is list)
       );
 
       allow update: if signedIn() && (
@@ -161,12 +207,144 @@ service cloud.firestore {
         (uid() == userId && changesOnly(selfEditableKeys()))
         // Staff with the customers area may activate or deactivate customer accounts.
         || (can('customers') && existing().role == 'customer' && changesOnly(['status', 'updatedAt']))
-        // The owner manages admins: permissions, status and details.
+        // The owner manages admins: permissions, status and details. Giving access needs a recent sign-in;
+        // taking it away never does.
         || (isOwner() && existing().role == 'admin'
-            && changesOnly(['permissions', 'staffRole', 'status', 'name', 'phone', 'username', 'updatedAt']))
+            && changesOnly(['permissions', 'staffRole', 'status', 'name', 'phone', 'username', 'updatedAt', 'delegation'])
+            && ((same('permissions') && (same('delegation') || !('delegation' in incoming()))) || recentSignIn())
+            && (same('delegation') || !('delegation' in incoming()) || validDelegation(userId)))
       ) && incoming().role == existing().role;
 
       allow delete: if isOwner() && existing().role == 'admin';
+    }
+
+    // ---------------------------------------------------------------
+    // Acting Admin: temporary access for one staff member. The access itself is on their profile, written only
+    // by the owner; delegations/{id} keeps the permanent record of who was given what, when and why.
+    // Creating staff, giving access, bank details, settings, refunds, announcements and deleting are not in
+    // this list, so no Acting Admin can ever have them, and nobody but the owner can touch the owner's account.
+    // ---------------------------------------------------------------
+    function delegable() {
+      return ['orders.view', 'orders.accept', 'orders.edit', 'orders.status', 'orders.cancel', 'orders.assign',
+              'stock.view', 'stock.receive', 'stock.update', 'stock.history',
+              'products.add', 'products.edit', 'products.price', 'products.available', 'products.discount',
+              'payments.view', 'payments.evidence', 'payments.confirm', 'payments.reject', 'payments.history',
+              'delivery.view', 'delivery.progress', 'delivery.confirm',
+              'customers.view', 'customers.orders', 'customers.reply',
+              'finance.sales', 'finance.records'];
+    }
+
+    function delegationPath(id) {
+      return /databases/$(database)/documents/delegations/$(id);
+    }
+
+    function validDelegation(staffId) {
+      let d = incoming().delegation;
+      let record = getAfter(delegationPath(d.id)).data;
+      return incoming().status == 'active'
+        && d.keys().hasOnly(['id', 'permissions', 'startsAt', 'endsAt', 'reason'])
+        && d.permissions is list && d.permissions.size() > 0 && d.permissions.hasOnly(delegable())
+        && d.startsAt is int && d.endsAt is int && d.startsAt < d.endsAt
+        && d.endsAt > request.time.toMillis() && d.endsAt - d.startsAt <= 7776000000 // 90 days
+        && record.staffId == staffId && record.status == 'active'
+        && record.permissions == d.permissions
+        && record.startsAt == d.startsAt && record.endsAt == d.endsAt;
+    }
+
+    match /delegations/{delegationId} {
+      allow get, list: if isOwner();
+      allow create: if isValidId(delegationId) && isOwner() && recentSignIn()
+        && incoming().keys().hasOnly(['id', 'staffId', 'staffName', 'staffRole', 'reason', 'permissions', 'startsAt',
+                                      'endsAt', 'status', 'createdAt', 'createdBy', 'createdByName'])
+        && incoming().id == delegationId && incoming().status == 'active'
+        && isNonEmptyString(incoming().staffName, 120) && isNonEmptyString(incoming().reason, 300)
+        && incoming().createdBy == uid() && incoming().createdByName == me().name
+        && incoming().createdAt == request.time
+        && getAfter(userPath(incoming().staffId)).data.role == 'admin'
+        && getAfter(userPath(incoming().staffId)).data.delegation.id == delegationId;
+      // Afterwards it can only be ended (once) and marked as reviewed. What was given is never rewritten.
+      allow update: if isOwner()
+        && changesOnly(['status', 'endedAt', 'endedBy', 'endedByName', 'reviewedAt'])
+        && (same('status') || (existing().status == 'active' && incoming().status in ['revoked', 'expired', 'replaced']));
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------------
+    // Staff activity history: who did what, as what, when, with the value before and after. Written by the person
+    // themself at the moment it happens; the database checks the name, the position and the time. Nobody, the
+    // owner included, can change or delete a line, and only the owner can read it.
+    // ---------------------------------------------------------------
+    function shortText(key, max) {
+      return !(key in incoming()) || (incoming()[key] is string && incoming()[key].size() <= max);
+    }
+
+    match /staffActivity/{activityId} {
+      allow get, list: if isOwner();
+      allow create: if isValidId(activityId) && isStaff() && signedByMe()
+        && incoming().keys().hasOnly(['id', 'by', 'byName', 'role', 'delegationId', 'action', 'area', 'summary', 'at', 'result',
+                                      'error', 'reason', 'productId', 'productName', 'orderId', 'orderNumber',
+                                      'customerName', 'staffId', 'staffName', 'before', 'after', 'device', 'quantity'])
+        && incoming().id == activityId && incoming().at == request.time
+        && isNonEmptyString(incoming().action, 40)
+        && incoming().area in ['orders', 'payments', 'delivery', 'stock', 'products', 'prices', 'customers', 'messages', 'staff', 'security', 'settings']
+        && isNonEmptyString(incoming().summary, 300)
+        && incoming().result in ['success', 'failed']
+        && shortText('error', 300) && shortText('reason', 300) && shortText('before', 600) && shortText('after', 600)
+        && shortText('productName', 200) && shortText('orderNumber', 40) && shortText('customerName', 120)
+        && shortText('staffName', 120) && shortText('device', 80)
+        && (!('quantity' in incoming()) || incoming().quantity is number);
+      allow update, delete: if false;
+    }
+
+    function signedByMe() {
+      let p = me();
+      let acting = p.role == 'admin' && actingItems(p).size() > 0;
+      return incoming().by == uid() && incoming().byName == p.name
+        && incoming().role == (p.role == 'owner' ? 'owner' : (acting ? 'acting' : p.get('staffRole', 'custom')))
+        && (acting ? incoming().delegationId == p.delegation.id
+          : (!('delegationId' in incoming()) || p.role == 'owner' || incoming().action == 'delegation_expired'));
+    }
+
+    // Where each staff account is open, so two people cannot share one without anybody knowing. Each person
+    // keeps only their own; the owner can see everybody's.
+    match /staffSessions/{staffId} {
+      allow get: if signedIn() && (uid() == staffId || isOwner());
+      allow list: if isOwner();
+      allow create, update: if isStaff() && staffId == uid()
+        && incoming().keys().hasOnly(['uid', 'name', 'devices', 'seenAt', 'signedInAt'])
+        && incoming().uid == uid() && incoming().name == me().name
+        && incoming().devices is map && incoming().devices.size() <= 8
+        && incoming().seenAt == request.time;
+      allow delete: if isOwner();
+    }
+
+    // Wrong passwords on staff accounts. Nobody is signed in at that moment, so this accepts only a count: one
+    // more each time, for the current hour, on an address that belongs to a staff account, at most 30 an hour.
+    match /staffLoginKeys/{key} {
+      allow get, list, delete: if isOwner();
+      allow create, update: if isOwner() && incoming().keys().hasOnly(['uid']) && incoming().uid is string;
+    }
+
+    match /loginAttempts/{attemptId} {
+      allow get, list: if isOwner();
+      allow create, update: if incoming().keys().hasOnly(['key', 'hour', 'count', 'at', 'device'])
+        && incoming().key is string && incoming().key.matches('^[a-f0-9]{64}$')
+        && incoming().hour == math.floor(request.time.toMillis() / 3600000)
+        && attemptId == incoming().key + '_' + string(incoming().hour)
+        && incoming().count == (resource == null ? 1 : existing().count + 1) && incoming().count <= 30
+        && incoming().at == request.time
+        && incoming().device is string && incoming().device.size() <= 80
+        && exists(/databases/$(database)/documents/staffLoginKeys/$(incoming().key));
+      allow delete: if false;
+    }
+
+    // How long a staff account may sit idle before it is signed out. Set by the owner.
+    match /security/sessionPolicy {
+      allow get: if isStaff();
+      allow create, update: if isOwner() && recentSignIn()
+        && incoming().keys().hasOnly(['idleMinutes', 'updatedAt', 'updatedBy', 'updatedByName'])
+        && incoming().idleMinutes is int && incoming().idleMinutes >= 5 && incoming().idleMinutes <= 240
+        && incoming().updatedBy == uid();
     }
 
     // ---------------------------------------------------------------
@@ -241,15 +419,48 @@ service cloud.firestore {
       return ['stockCount', 'inStock', 'stockUpdatedAt', 'updatedAt'];
     }
 
+    // The product fields each temporary permission may change. Areas ('inventory', 'orders') may only move stock.
+    function productKeys(a) {
+      return ['updatedAt', 'activityId']
+        .concat(a.hasAny(['inventory', 'orders', 'stock.receive', 'stock.update', 'orders.accept', 'orders.edit', 'orders.cancel'])
+          ? stockKeys() : [])
+        .concat('products.price' in a ? ['price', 'needsPrice'] : [])
+        .concat('products.available' in a ? ['inStock', 'active'] : [])
+        .concat('products.edit' in a ? ['name', 'brand', 'description', 'category', 'unit', 'unitCheckedAt', 'imageUrl', 'badge',
+                                        'featured', 'purchaseOptions', 'minPerOrder', 'maxPerOrder', 'lowStockThreshold',
+                                        'prepTimeMinutes'] : []);
+    }
+
+    function changesProduct(a) {
+      return a.hasAny(['owner', 'products']) || (
+        a.hasAny(['inventory', 'orders', 'stock.receive', 'stock.update', 'orders.accept', 'orders.edit', 'orders.cancel',
+                  'products.price', 'products.available', 'products.edit'])
+        && changesOnly(productKeys(a)) && stockMoveAllowed(a));
+    }
+
+    // Who may move stock by hand. "Record incoming stock" on its own can only add, and the temporary order
+    // permissions move stock only as part of a real change to an order; cancelling can only put it back.
+    function stockMoveAllowed(a) {
+      return (same('stockCount') && (same('inStock') || 'products.available' in a))
+        || a.hasAny(['inventory', 'orders', 'stock.update'])
+        || ('stock.receive' in a && incoming().stockCount > existing().stockCount)
+        || (movesWithOrder()
+            && (a.hasAny(['orders.accept', 'orders.edit']) || incoming().stockCount >= existing().stockCount));
+    }
+
+    // The same activity line belongs to an order that was changed in this very write.
+    function movesWithOrder() {
+      return getAfter(/databases/$(database)/documents/orders/$(getAfter(activityPath(incoming().activityId)).data.orderId))
+        .data.activityId == incoming().activityId;
+    }
+
     match /products/{productId} {
       // The catalogue is public.
       allow get, list: if true;
-      allow create: if isValidId(productId) && can('products') && isValidProduct(productId);
-      allow update: if isValidId(productId) && isValidProduct(productId) && (
-        can('products')
-        // Inventory staff and order handling may only move stock.
-        || ((can('inventory') || can('orders')) && changesOnly(stockKeys()))
-      );
+      allow create: if isValidId(productId) && has(['products', 'products.add']) && isValidProduct(productId)
+        && recorded(access());
+      allow update: if isValidId(productId) && signedIn() && isValidProduct(productId)
+        && changesProduct(access()) && recorded(access()) && priceRecorded(access());
       allow delete: if can('products');
     }
 
@@ -258,14 +469,14 @@ service cloud.firestore {
     match /productImages/{productId} {
       allow get: if true;
       allow list: if can('products');
-      allow create, update: if isValidId(productId) && can('products')
+      allow create, update: if isValidId(productId) && has(['products', 'products.add', 'products.edit'])
         && incoming().keys().hasOnly(['id', 'productId', 'dataUrl', 'contentType', 'width', 'height', 'bytes', 'updatedAt', 'updatedBy', 'updatedByName'])
         && incoming().id == productId && incoming().productId == productId
         && incoming().contentType == 'image/jpeg'
         && incoming().dataUrl is string && incoming().dataUrl.size() <= 950000
         && incoming().dataUrl.split(',')[0] == 'data:image/jpeg;base64'
         && incoming().updatedBy == request.auth.uid;
-      allow delete: if can('products');
+      allow delete: if has(['products', 'products.edit']);
     }
 
     // Product categories: public to read, edited by staff with products access.
@@ -280,18 +491,19 @@ service cloud.firestore {
 
     // Price history is append-only.
     match /priceHistory/{changeId} {
-      allow get, list: if can('products') || can('reports');
-      allow create: if can('products')
-        && incoming().by == uid()
+      allow get, list: if has(['products', 'reports', 'products.price']);
+      allow create: if has(['products', 'products.price'])
+        && incoming().by == uid() && incoming().byName == me().name
         && incoming().oldPrice is number && incoming().newPrice is number;
       allow update, delete: if false;
     }
 
     // Inventory movements are append-only, so the history cannot be rewritten.
     match /inventoryTransactions/{txId} {
-      allow get, list: if can('inventory') || can('products') || can('reports');
-      allow create: if (can('inventory') || can('products') || can('orders'))
-        && incoming().by == uid()
+      allow get, list: if has(['inventory', 'products', 'reports', 'stock.history']);
+      allow create: if has(['inventory', 'products', 'orders', 'stock.receive', 'stock.update', 'products.add',
+                            'orders.accept', 'orders.edit', 'orders.cancel'])
+        && incoming().by == uid() && incoming().byName == me().name
         && incoming().delta is number
         && incoming().after is number && incoming().after >= 0;
       allow update, delete: if false;
@@ -313,8 +525,19 @@ service cloud.firestore {
       return signedIn() && existing().customerId == uid();
     }
 
+    // Staff who see orders in their work. Delivered ones need the statistics password as well.
     function staffCanSeeOrders() {
-      return can('orders') || can('payments') || can('discounts') || can('reports') || can('customers');
+      return has(['orders', 'payments', 'discounts', 'reports', 'customers']);
+    }
+
+    function readsOrder(a) {
+      return (a.hasAny(['owner', 'orders', 'payments', 'discounts', 'reports', 'customers'])
+          && (resource.data.status != 'delivered' || statsUnlocked()))
+        // An Acting Admin sees open orders, or only those on their way to a customer. Completed orders are
+        // what the business has sold, so they need the financial permission and the password.
+        || (a.hasAny(['orders.view', 'payments.view', 'customers.orders']) && resource.data.status != 'delivered')
+        || ('delivery.view' in a && resource.data.status in ['payment_confirmed', 'processing', 'ready', 'out_for_delivery'])
+        || ('finance.sales' in a && resource.data.status == 'delivered' && statsUnlocked());
     }
 
     // ---- Discounts --------------------------------------------------
@@ -351,9 +574,9 @@ service cloud.firestore {
 
     // Staff with the discounts permission may add, change or remove an order's discount, only before
     // any payment is submitted or confirmed, and never more than the products are worth.
-    function discountChangeAllowed() {
-      return discountFieldsKept() || isOrderEdit() || (
-        can('discounts')
+    function discountChangeAllowed(a) {
+      return discountFieldsKept() || (
+        a.hasAny(['owner', 'discounts', 'products.discount'])
         && existing().status in ['awaiting_transport_fee', 'awaiting_payment']
         && existing().paymentStatus in ['pending', 'rejected']
         && incoming().status == existing().status
@@ -366,7 +589,7 @@ service cloud.firestore {
 
     function discountKeys() {
       return ['discount', 'discountLines', 'discountUpdatedAt', 'discountUpdatedBy', 'discountUpdatedByName',
-              'total', 'updatedAt', 'statusHistory'];
+              'total', 'updatedAt', 'statusHistory', 'activityId'];
     }
 
     // Paying by bank transfer adds a fixed charge of 100 naira, once. It is set from the payment method here,
@@ -415,12 +638,17 @@ service cloud.firestore {
       return incoming().get(key, null) == existing().get(key, null);
     }
 
-    // Staff order editing (owner and managers: orders + discounts). Contents, prices, charges, discount and
+    // Who may edit and create orders: the owner, managers (orders + discounts), or an Acting Admin given it.
+    function editsOrders(a) {
+      return a.hasAny(['owner', 'orders.edit']) || a.hasAll(['orders', 'discounts']);
+    }
+
+    // Staff order editing. Contents, prices, charges, discount and
     // customer details may change; the order's identity, delivery status, stock flags and money already
     // received may not. Each edit bumps editCount and names the editor; the change itself is recorded in
     // orderEdits. Extra money is never marked as paid.
-    function isOrderEdit() {
-      return can('orders') && can('discounts')
+    function isOrderEdit(a) {
+      return !same('editCount') && editsOrders(a)
         && existing().status != 'cancelled' && existing().paymentStatus != 'refunded'
         && incoming().lastEditBy == uid()
         && incoming().editCount == existing().get('editCount', 0) + 1
@@ -436,21 +664,25 @@ service cloud.firestore {
             || incoming().amountReceived >= incoming().total);
     }
 
-    // Money and identity of an order never change, except the transport cost set by staff and staff edits.
-    function orderMoneyConsistent() {
+    // Identity never changes, and the total always adds up.
+    function orderTotalsHold() {
       return same('customerId') && same('orderNumber')
-        && ((same('items') && same('subtotal') && same('tip') && same('extraCharges') && same('charges')
-             && same('bankTransferCharge')) || isOrderEdit())
         && incoming().deliveryFee is number && incoming().deliveryFee >= 0
         && incoming().total == incoming().subtotal + incoming().deliveryFee + incoming().tip
                                + incoming().get('extraCharges', 0) + incoming().get('bankTransferCharge', 0)
                                - incoming().discount;
     }
 
+    // What was ordered and its money never change outside a staff edit, except the transport cost.
+    function contentsKept() {
+      return same('items') && same('subtotal') && same('tip') && same('extraCharges') && same('charges')
+        && same('bankTransferCharge');
+    }
+
     // An order staff create for a customer (registered, or someone without an account). Nothing is paid;
     // with a transport cost the invoice is issued at once and the stock is reserved in the same write.
     function isValidStaffOrder(orderId) {
-      return can('orders') && can('discounts')
+      return editsOrders(access()) && orderRecorded(access())
         && incoming().id == orderId
         && incoming().keys().hasAll(['id', 'orderNumber', 'customerId', 'items', 'status', 'subtotal',
                                      'deliveryFee', 'tip', 'discount', 'total', 'paymentMethod',
@@ -481,11 +713,11 @@ service cloud.firestore {
     }
 
     // The transport cost can only change before any payment is submitted or confirmed (or in a staff edit).
-    function transportChangeAllowed() {
-      return same('deliveryFee') || isOrderEdit() || (
+    function transportChangeAllowed(a) {
+      return same('deliveryFee') || (
         existing().status in ['awaiting_transport_fee', 'awaiting_payment']
         && existing().paymentStatus in ['pending', 'rejected']
-        && can('orders'));
+        && a.hasAny(['owner', 'orders', 'orders.accept']));
     }
 
     // Money received, the receipt and who confirmed it are written only when authorised staff confirm
@@ -496,15 +728,14 @@ service cloud.firestore {
         && same('paymentReference');
     }
 
-    function paymentChangeAllowed() {
+    function paymentChangeAllowed(a) {
       return (same('paymentStatus') && paymentFieldsKept())
-        // A staff edit that makes a paid order cost more leaves the extra unpaid (partly paid).
-        || (isOrderEdit() && paymentFieldsKept() && existing().paymentStatus == 'paid'
-            && incoming().paymentStatus == 'partial' && incoming().get('amountReceived', 0) < incoming().total)
         // Authorised staff mark a submitted payment as being checked.
-        || (can('payments') && existing().paymentStatus == 'submitted' && incoming().paymentStatus == 'verifying' && paymentFieldsKept())
+        || (existing().paymentStatus == 'submitted' && incoming().paymentStatus == 'verifying' && paymentFieldsKept()
+            && a.hasAny(['owner', 'payments', 'payments.confirm', 'payments.reject']))
         // Authorised staff confirm money they verified: part (partial) or all of it (paid, with a receipt).
-        || (can('payments') && !(existing().paymentStatus in ['paid', 'refunded'])
+        || (!(existing().paymentStatus in ['paid', 'refunded'])
+            && a.hasAny(['owner', 'payments', 'payments.confirm'])
             && !(existing().status in ['awaiting_transport_fee', 'cancelled'])
             && incoming().amountReceived is number
             && incoming().amountReceived > existing().get('amountReceived', 0)
@@ -515,28 +746,73 @@ service cloud.firestore {
                     && incoming().paymentConfirmedBy == uid() && incoming().receiptNumber is string
                     && incoming().paymentConfirmedAt is string)))
         // Authorised staff reject a payment they could not verify.
-        || (can('payments') && existing().paymentStatus in ['submitted', 'verifying']
-            && incoming().paymentStatus in ['rejected', 'partial'] && paymentFieldsKept())
+        || (existing().paymentStatus in ['submitted', 'verifying']
+            && incoming().paymentStatus in ['rejected', 'partial'] && paymentFieldsKept()
+            && a.hasAny(['owner', 'payments', 'payments.reject']))
         // Refund of a confirmed payment on a cancelled order (the confirmation itself is kept).
-        || (can('payments') && existing().paymentStatus in ['paid', 'partial'] && existing().status == 'cancelled'
-            && incoming().paymentStatus == 'refunded' && paymentFieldsKept());
+        || (existing().paymentStatus in ['paid', 'partial'] && existing().status == 'cancelled'
+            && incoming().paymentStatus == 'refunded' && paymentFieldsKept()
+            && a.hasAny(['owner', 'payments']));
     }
 
-    // Fulfilment and delivery only start once the payment is confirmed in full.
+    // A staff edit that makes a paid order cost more leaves the extra unpaid (partly paid).
+    function editLeavesBalance() {
+      return paymentFieldsKept() && existing().paymentStatus == 'paid'
+        && incoming().paymentStatus == 'partial' && incoming().get('amountReceived', 0) < incoming().total;
+    }
+
+    // Fulfilment and delivery only start once the payment is confirmed in full. Editing never changes the
+    // delivery status, even when it leaves a balance to pay.
     function fulfilmentNeedsPayment() {
       return !(incoming().status in ['payment_confirmed', 'processing', 'ready', 'out_for_delivery', 'delivered'])
         || incoming().paymentStatus == 'paid'
-        // Editing never changes the delivery status, even when it leaves a balance to pay.
-        || (isOrderEdit() && same('status'))
         // A part payment of that balance keeps the delivery status too.
         || (same('status') && existing().paymentStatus == 'partial' && incoming().paymentStatus == 'partial');
     }
 
-    // A customer can change an order in three ways only. One: ask for it to be cancelled, until it is dispatched.
+    function paymentKeys() {
+      return ['status', 'paymentStatus', 'amountReceived', 'paymentMethod', 'paymentReference', 'paidAt',
+              'paymentConfirmedAt', 'paymentConfirmedBy', 'paymentConfirmedByName', 'receiptNumber',
+              'paymentRejectionReason', 'updatedAt', 'statusHistory', 'activityId'];
+    }
+
+    function stepKeys() {
+      return ['status', 'updatedAt', 'statusHistory', 'deliveredAt', 'estimatedDeliveryTimeMinutes', 'activityId'];
+    }
+
+    // The one step each temporary permission allows, and only the fields that step writes.
+    function actingStep(a) {
+      return ('orders.accept' in a && existing().status in ['awaiting_transport_fee', 'awaiting_payment']
+            && incoming().status == 'awaiting_payment' && same('paymentStatus')
+            && changesOnly(['deliveryFee', 'total', 'status', 'stockDeducted', 'transportFeeSetAt', 'transportFeeSetBy',
+                            'transportFeeSetByName', 'differencesAccepted', 'invoiceIssuedAt', 'updatedAt', 'statusHistory', 'activityId']))
+        || ('orders.status' in a && incoming().status in ['processing', 'ready'] && changesOnly(stepKeys()))
+        || ('delivery.progress' in a && incoming().status == 'out_for_delivery' && changesOnly(stepKeys()))
+        || ('delivery.confirm' in a && incoming().status == 'delivered' && changesOnly(stepKeys()))
+        || ('orders.assign' in a && changesOnly(['courier', 'updatedAt', 'activityId']))
+        || ('orders.cancel' in a && existing().status != 'delivered'
+            && ((incoming().status == 'cancelled' && changesOnly(['status', 'cancellationReason', 'cancelledAt', 'cancelledBy',
+                    'stockRestored', 'updatedAt', 'statusHistory', 'activityId']))
+                || changesOnly(['cancelRequest', 'updatedAt', 'activityId'])));
+    }
+
+    function staffChangesOrder(a) {
+      return orderRecorded(a) && orderTotalsHold() && (
+        (isOrderEdit(a) && (paymentChangeAllowed(a) || editLeavesBalance()))
+        || (contentsKept()
+            && (a.hasAny(['owner', 'orders'])
+                || (a.hasAny(['payments', 'payments.confirm', 'payments.reject']) && changesOnly(paymentKeys())
+                    && (same('status') || incoming().status in ['payment_confirmed', 'awaiting_payment']))
+                || (a.hasAny(['discounts', 'products.discount']) && changesOnly(discountKeys()))
+                || actingStep(a))
+            && transportChangeAllowed(a) && paymentChangeAllowed(a) && fulfilmentNeedsPayment()
+            && discountChangeAllowed(a)));
+    }
+
+    // A customer can change their own order in three ways only. One: ask for it to be cancelled, until it is dispatched.
     // The order itself stays as it is; only staff can cancel it.
     function customerAsksToCancel() {
-      return isCustomer() && isOwnOrder()
-        && changesOnly(['cancelRequest', 'updatedAt'])
+      return changesOnly(['cancelRequest', 'updatedAt'])
         && existing().status in ['awaiting_transport_fee', 'awaiting_payment', 'payment_verification',
                                  'payment_confirmed', 'processing', 'ready']
         && existing().get('cancelRequest', {}).get('status', '') != 'asked'
@@ -549,8 +825,7 @@ service cloud.firestore {
 
     // Two: send their payment details after the invoice is issued. This never confirms the payment.
     function customerSubmitsPayment() {
-      return isCustomer() && isOwnOrder()
-        && changesOnly(['status', 'paymentStatus', 'paymentSubmission', 'updatedAt', 'statusHistory'])
+      return changesOnly(['status', 'paymentStatus', 'paymentSubmission', 'updatedAt', 'statusHistory'])
         && existing().status == 'awaiting_payment'
         && existing().paymentStatus in ['pending', 'rejected', 'partial']
         && incoming().status == 'payment_verification'
@@ -563,8 +838,7 @@ service cloud.firestore {
 
     // Three: change how they will pay, before paying. Only the bank transfer charge moves the total.
     function customerChangesMethod() {
-      return isCustomer() && isOwnOrder()
-        && changesOnly(['paymentMethod', 'bankTransferCharge', 'total', 'updatedAt', 'statusHistory'])
+      return changesOnly(['paymentMethod', 'bankTransferCharge', 'total', 'updatedAt', 'statusHistory'])
         && 'bankTransferCharge' in existing()
         && existing().status in ['awaiting_transport_fee', 'awaiting_payment']
         && existing().paymentStatus in ['pending', 'rejected']
@@ -582,9 +856,8 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       // Customers only ever see their own orders. Staff need the statistics password for delivered ones.
-      allow get: if isValidId(orderId)
-        && (isOwnOrder() || (staffCanSeeOrders() && (resource.data.status != 'delivered' || statsUnlocked())));
-      allow list: if isOwnOrder() || (staffCanSeeOrders() && (resource.data.status != 'delivered' || statsUnlocked()));
+      allow get: if isValidId(orderId) && (isOwnOrder() || (signedIn() && readsOrder(access())));
+      allow list: if isOwnOrder() || (signedIn() && readsOrder(access()));
 
       // Only active customers place orders, for themselves, as new unpaid orders; or authorised staff
       // create one on a customer's behalf.
@@ -593,15 +866,8 @@ service cloud.firestore {
         || isValidStaffOrder(orderId));
 
       allow update: if isValidId(orderId) && (
-        customerSubmitsPayment()
-        || customerAsksToCancel()
-        || customerChangesMethod()
-        || ((can('orders') || (can('payments') && changesOnly(['status', 'paymentStatus', 'amountReceived',
-                'paymentMethod', 'paymentReference', 'paidAt', 'paymentConfirmedAt', 'paymentConfirmedBy',
-                'paymentConfirmedByName', 'receiptNumber', 'paymentRejectionReason', 'updatedAt', 'statusHistory']))
-             || (can('discounts') && changesOnly(discountKeys())))
-            && orderMoneyConsistent() && transportChangeAllowed() && paymentChangeAllowed() && fulfilmentNeedsPayment()
-            && discountChangeAllowed())
+        (isOwnOrder() && isCustomer() && (customerSubmitsPayment() || customerAsksToCancel() || customerChangesMethod()))
+        || (signedIn() && staffChangesOrder(access()))
       );
 
       allow delete: if isOwner();
@@ -612,12 +878,16 @@ service cloud.firestore {
     // an order is cancelled or removed. Only staff allowed to handle payments (or see reports) read it.
     // ---------------------------------------------------------------
     match /paymentRecords/{recordId} {
-      allow get, list: if (can('payments') || can('reports'))
-        && (statsUnlocked() || orderNotDelivered(resource.data.orderId));
+      allow get, list: if (has(['payments', 'reports', 'finance.records'])
+          && (statsUnlocked() || orderNotDelivered(resource.data.orderId)))
+        || (has(['payments.history']) && orderNotDelivered(resource.data.orderId));
       allow create: if isValidId(recordId) && incoming().id == recordId && incoming().by == uid()
         && incoming().orderId is string && incoming().amount is number && incoming().amount >= 0
         && (
-          (can('payments') && incoming().action in ['verifying', 'confirmed', 'rejected', 'note', 'refunded'])
+          (incoming().byName == me().name && (
+            (can('payments') && incoming().action in ['verifying', 'confirmed', 'rejected', 'note', 'refunded'])
+            || (has(['payments.confirm']) && incoming().action in ['verifying', 'confirmed', 'note'])
+            || (has(['payments.reject']) && incoming().action in ['verifying', 'rejected', 'note'])))
           || (isCustomer() && incoming().action == 'submitted' && incoming().customerId == uid()
               && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == uid())
         );
@@ -652,7 +922,8 @@ service cloud.firestore {
         && incoming().at is string
         && incoming().kind in ['order', 'account']
         && (
-          (can('discounts') && incoming().approvedBy == uid()
+          ((can('discounts') || (incoming().kind == 'order' && has(['products.discount', 'orders.edit'])))
+            && incoming().approvedBy == uid()
             && incoming().action in ['applied', 'changed', 'removed', 'assigned'])
           // The record of a customer's account discount on the order they are placing, written with it.
           || (isCustomer() && incoming().kind == 'order' && incoming().action == 'auto'
@@ -669,7 +940,7 @@ service cloud.firestore {
     match /security/salesStats {
       allow get: if mayUnlockStats();
       allow create, update: if isOwner()
-        && request.time.toMillis() / 1000 - request.auth.token.auth_time < 300
+        && recentSignIn()
         && incoming().keys().hasOnly(['uid', 'loginEmail', 'updatedAt', 'updatedBy', 'updatedByName'])
         && isNonEmptyString(incoming().uid, 128) && incoming().uid != uid()
         && isNonEmptyString(incoming().loginEmail, 200)
@@ -692,13 +963,15 @@ service cloud.firestore {
 
     function permitAllowedFor(person) {
       return person.status == 'active' && (person.role == 'owner'
-        || (person.role == 'admin' && person.permissions.hasAny(['payments', 'reports'])));
+        || (person.role == 'admin' && person.get('permissions', []).concat(actingItems(person))
+              .hasAny(['payments', 'reports', 'finance.sales', 'finance.records'])));
     }
 
     // Staff changes to orders (created / edited), with the order before and after. Permanent.
     match /orderEdits/{editId} {
-      allow get, list: if staffCanSeeOrders() && (statsUnlocked() || orderNotDelivered(resource.data.orderId));
-      allow create: if isValidId(editId) && can('orders') && incoming().id == editId && incoming().by == uid()
+      allow get, list: if (staffCanSeeOrders() && (statsUnlocked() || orderNotDelivered(resource.data.orderId)))
+        || (has(['orders.view']) && orderNotDelivered(resource.data.orderId));
+      allow create: if isValidId(editId) && has(['orders', 'orders.edit']) && incoming().id == editId && incoming().by == uid()
         && incoming().orderId is string && incoming().kind in ['created', 'edited'];
       allow update, delete: if false;
     }
@@ -706,8 +979,8 @@ service cloud.firestore {
     // A customer's special arrangement: negotiated prices and quantity quotas. The customer can read their
     // own (the app applies their quotas at checkout); only staff with the discounts permission change it.
     match /customerAgreements/{customerId} {
-      allow get: if isValidId(customerId) && ((signedIn() && uid() == customerId) || staffCanSeeOrders());
-      allow list: if staffCanSeeOrders();
+      allow get: if isValidId(customerId) && ((signedIn() && uid() == customerId) || staffCanSeeOrders() || has(['orders.edit']));
+      allow list: if staffCanSeeOrders() || has(['orders.edit']);
       allow create, update: if isValidId(customerId) && can('discounts')
         && incoming().keys().hasOnly(['customerId', 'customerName', 'specialPrices', 'limits', 'note',
                                       'updatedAt', 'updatedBy', 'updatedByName'])
@@ -723,6 +996,10 @@ service cloud.firestore {
     // permission. Each message is written together with its conversation's summary, and neither is accepted
     // without the other. Messages can never be edited or deleted, and an id can be used only once.
     // ---------------------------------------------------------------
+    function cares() {
+      return has(['support', 'customers.reply']);
+    }
+
     function conversationPath(id) {
       return /databases/$(database)/documents/conversations/$(id);
     }
@@ -771,11 +1048,13 @@ service cloud.firestore {
     // A conversation can only be given to active staff who are allowed to answer customers. The customer can
     // read it, so only the first name is kept.
     function isCareStaff(id, name) {
+      let person = get(userPath(id)).data;
       return isValidId(id)
-        && get(userPath(id)).data.status == 'active'
-        && (get(userPath(id)).data.role == 'owner'
-            || (get(userPath(id)).data.role == 'admin' && 'support' in get(userPath(id)).data.permissions))
-        && name == get(userPath(id)).data.name.split(' ')[0];
+        && person.status == 'active'
+        && (person.role == 'owner'
+            || (person.role == 'admin'
+                && person.get('permissions', []).concat(actingItems(person)).hasAny(['support', 'customers.reply'])))
+        && name == person.name.split(' ')[0];
     }
 
     // A reply leaves the assignment alone, or takes a conversation nobody has yet.
@@ -795,7 +1074,7 @@ service cloud.firestore {
     }
 
     match /conversations/{conversationId} {
-      allow get, list: if (signedIn() && resource.data.customerId == uid()) || can('support');
+      allow get, list: if (signedIn() && resource.data.customerId == uid()) || cares();
 
       allow create: if isValidId(conversationId) && isCustomer()
         && incoming().keys().hasOnly(['id', 'customerId', 'customerName', 'customerPhone', 'customerEmail', 'topic',
@@ -826,7 +1105,7 @@ service cloud.firestore {
         || (isCustomer() && existing().customerId == uid()
           && receiptValid('customerUnread', 'customerReadAt', 'customerDeliveredAt'))
         // Customer care replies.
-        || (can('support')
+        || (cares()
           && changesOnly(['status', 'lastAt', 'lastText', 'lastFrom', 'lastMessageId', 'lastStaffAt', 'staffUnread',
                           'customerUnread', 'staffReadAt', 'staffDeliveredAt',
                           'assignedTo', 'assignedToName', 'assignedAt', 'assignedBy'])
@@ -835,13 +1114,13 @@ service cloud.firestore {
           && incoming().customerUnread == existing().customerUnread + 1 && incoming().staffUnread == 0
           && incoming().staffReadAt == request.time && incoming().staffDeliveredAt == request.time
           && carriesNewMessage(conversationId, 'staff'))
-        || (can('support') && receiptValid('staffUnread', 'staffReadAt', 'staffDeliveredAt'))
+        || (cares() && receiptValid('staffUnread', 'staffReadAt', 'staffDeliveredAt'))
         // Customer care resolves or reopens.
-        || (can('support') && changesOnly(['status', 'statusAt', 'statusBy'])
+        || (cares() && changesOnly(['status', 'statusAt', 'statusBy'])
           && incoming().status in ['open', 'resolved']
           && incoming().statusAt == request.time && incoming().statusBy == uid())
         // Customer care gives it to a colleague, or back to everyone.
-        || (can('support') && changesOnly(['assignedTo', 'assignedToName', 'assignedAt', 'assignedBy'])
+        || (cares() && changesOnly(['assignedTo', 'assignedToName', 'assignedAt', 'assignedBy'])
           && incoming().assignedAt == request.time && incoming().assignedBy == uid()
           && ((incoming().assignedTo == null && incoming().assignedToName == null)
               || isCareStaff(incoming().assignedTo, incoming().assignedToName)))
@@ -850,7 +1129,7 @@ service cloud.firestore {
 
       match /messages/{messageId} {
         allow get, list: if signedIn()
-          && (get(conversationPath(conversationId)).data.customerId == uid() || can('support'));
+          && (get(conversationPath(conversationId)).data.customerId == uid() || cares());
         allow create: if isValidId(conversationId) && isValidId(messageId)
           && incoming().keys().hasOnly(['id', 'from', 'senderId', 'senderName', 'text', 'at', 'product', 'order'])
           && incoming().id == messageId && incoming().senderId == uid()
@@ -863,7 +1142,7 @@ service cloud.firestore {
                 && getAfter(conversationPath(conversationId)).data.customerId == uid()
                 && incoming().senderName == me().name
                 && attachmentsValid(incoming()))
-            || (incoming().from == 'staff' && can('support')
+            || (incoming().from == 'staff' && cares()
                 && !incoming().keys().hasAny(['product', 'order'])));
         allow update, delete: if false;
       }
@@ -872,8 +1151,8 @@ service cloud.firestore {
     // Who is at the customer care desk. Staff keep only their own record. Customers never see the staff list:
     // they see supportDesk/status, which holds nothing but when somebody was last online or away.
     match /supportAgents/{agentId} {
-      allow get, list: if can('support');
-      allow create, update: if can('support') && agentId == uid()
+      allow get, list: if cares();
+      allow create, update: if cares() && agentId == uid()
         && incoming().keys().hasOnly(['uid', 'name', 'available', 'seenAt'])
         && incoming().uid == uid() && incoming().name == me().name
         && incoming().available is bool
@@ -889,7 +1168,7 @@ service cloud.firestore {
     match /supportDesk/{deskId} {
       allow get: if deskId == 'status';
       allow list: if false;
-      allow create, update: if deskId == 'status' && can('support')
+      allow create, update: if deskId == 'status' && cares()
         && incoming().keys().hasOnly(['onlineAt', 'awayAt', 'by'])
         && incoming().by == uid()
         && deskTimeValid('onlineAt') && deskTimeValid('awayAt');
@@ -978,13 +1257,14 @@ service cloud.firestore {
         && order.customerId == userId && order.orderNumber == incoming().orderNumber
         && noticeIsTrue(incoming().kind, order)
         && ((isCustomer() && uid() == userId && incoming().kind == 'order_placed')
-            || can('orders') || can('payments') || can('discounts'));
+            || has(['orders', 'payments', 'discounts', 'orders.accept', 'orders.edit', 'orders.status', 'orders.cancel',
+                    'delivery.progress', 'delivery.confirm', 'payments.confirm', 'payments.reject', 'products.discount']));
     }
 
     // A copy of the reply customer care has just sent in the customer's own conversation.
     function isReplyNotice(userId, noticeId) {
       let chat = get(conversationPath(incoming().conversationId)).data;
-      return can('support')
+      return cares()
         && incoming().keys().hasOnly(['id', 'kind', 'title', 'body', 'conversationId', 'at'])
         && incoming().id == noticeId && incoming().at == request.time
         && incoming().kind == 'support_reply' && incoming().title == 'Reply from customer care'
@@ -1039,8 +1319,8 @@ service cloud.firestore {
         && incoming().sound is bool
         && incoming().volume is number && incoming().volume >= 0 && incoming().volume <= 1
         && incoming().muted is list
-        && incoming().muted.hasOnly(['orders', 'chat', 'announcements', 'payments', 'support', 'reminders'])
-        && incoming().muted.size() <= 6
+        && incoming().muted.hasOnly(['orders', 'chat', 'announcements', 'payments', 'support', 'reminders', 'staff'])
+        && incoming().muted.size() <= 7
         && incoming().at == request.time;
       allow delete: if false;
     }
@@ -1064,7 +1344,7 @@ service cloud.firestore {
     function isOrderAlert(area, alertId) {
       let order = get(/databases/$(database)/documents/orders/$(incoming().orderId)).data;
       return incoming().keys().hasOnly(['id', 'kind', 'orderId', 'orderNumber', 'customerName', 'at'])
-        && (order.customerId == uid() || can(area))
+        && (order.customerId == uid() || has([area, area + '.view']))
         && incoming().orderNumber == order.orderNumber && incoming().customerName == order.customerName
         && ((area == 'orders' && incoming().kind == 'new_order' && alertId == 'order-' + incoming().orderId
               && order.status == 'awaiting_transport_fee' && order.get('source', 'app') != 'admin')
@@ -1079,18 +1359,40 @@ service cloud.firestore {
     function isMessageAlert(alertId) {
       let chat = get(conversationPath(incoming().conversationId)).data;
       return incoming().keys().hasOnly(['id', 'kind', 'conversationId', 'customerName', 'text', 'at'])
-        && (chat.customerId == uid() || can('support'))
+        && (chat.customerId == uid() || cares())
         && chat.lastFrom == 'customer' && alertId == 'message-' + chat.lastMessageId
         && incoming().customerName == chat.customerName && incoming().text == chat.lastText
         && incoming().kind == (chat.createdAt != chat.lastCustomerAt ? 'message'
                                : (chat.topic == 'complaint' ? 'complaint' : 'enquiry'));
     }
 
+    // For the owner: what staff did that they should know about. It repeats a line written to the activity record
+    // in the same moment by the same person, so it cannot say anything else. Wrong passwords are added by the
+    // owner's own app from loginAttempts, because nobody is signed in when they happen.
+    function isActivityAlert(alertId) {
+      let log = getAfter(activityPath(incoming().activityId)).data;
+      return incoming().keys().hasOnly(['id', 'kind', 'activityId', 'customerName', 'text', 'at', 'orderId', 'orderNumber'])
+        && alertId == 'activity-' + incoming().activityId
+        && log.by == uid() && log.at == request.time && log.result == 'success'
+        && incoming().kind == log.action && incoming().text == log.summary && incoming().customerName == log.byName
+        && (!('orderId' in incoming()) || (incoming().orderId == log.orderId && incoming().orderNumber == log.orderNumber));
+    }
+
+    function isAttemptAlert(alertId) {
+      return isOwner() && incoming().keys().hasOnly(['id', 'kind', 'customerName', 'text', 'at'])
+        && incoming().kind == 'failed_sign_ins' && alertId.matches('^attempts-[a-f0-9]{64}_[0-9]+$')
+        && isNonEmptyString(incoming().text, 300) && isNonEmptyString(incoming().customerName, 120);
+    }
+
     match /staffAlerts/{area}/items/{alertId} {
-      allow get, list: if area in ['orders', 'payments', 'support'] && can(area);
+      allow get, list: if (area in ['orders', 'payments'] && has([area, area + '.view']))
+        || (area == 'support' && cares())
+        || (area == 'staff' && isOwner());
       allow create: if isActive()
         && incoming().id == alertId && incoming().at == request.time
-        && (area == 'support' ? isMessageAlert(alertId) : isOrderAlert(area, alertId));
+        && (area == 'support' ? isMessageAlert(alertId)
+          : (area == 'staff' ? (isStaff() && ('activityId' in incoming() ? isActivityAlert(alertId) : isAttemptAlert(alertId)))
+            : isOrderAlert(area, alertId)));
       allow update, delete: if false;
     }
 
@@ -1112,14 +1414,14 @@ service cloud.firestore {
 
     // Each bank / POS reference can be confirmed once only, so one transfer is never counted twice.
     match /paymentRefs/{refKey} {
-      allow get: if can('payments');
-      allow create: if can('payments') && incoming().by == uid();
+      allow get: if has(['payments', 'payments.confirm']);
+      allow create: if has(['payments', 'payments.confirm']) && incoming().by == uid();
       allow update, delete: if false;
     }
 
     // Payment screenshots or slips customers upload. For reference only: never confirms a payment.
     match /paymentEvidence/{evidenceId} {
-      allow get: if isValidId(evidenceId) && (can('payments') || can('orders')
+      allow get: if isValidId(evidenceId) && (has(['payments', 'orders', 'payments.evidence'])
         || (signedIn() && existing().customerId == uid()));
       allow create: if isValidId(evidenceId) && isCustomer() && incoming().id == evidenceId
         && incoming().customerId == uid()

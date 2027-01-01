@@ -30,10 +30,10 @@ export const PaymentConfirmedLabel: React.FC<{ order: Order }> = ({ order }) =>
  * dialog. Uses the same confirmation as the Payments section (ops.confirmPayment): it can happen only
  * once, a bank/POS reference can be used only once, who confirmed it and when are saved, an entry is
  * added to the permanent payment history, and the delivery steps are not touched. The database rules
- * allow it only for staff with the Payments permission.
+ * allow it only for staff with the Payments permission, or an Acting Admin given it.
  */
 export const ConfirmPaymentButton: React.FC<{ order: Order; compact?: boolean }> = ({ order, compact }) => {
-  const { can, actor, runAction, storeProfile } = useApp();
+  const { may, actor, runAction, storeProfile } = useApp();
   const sym = storeProfile.currencySymbol;
   const balance = outstandingBalance(order);
   // Details from a payment that was turned down do not describe the next one.
@@ -45,7 +45,7 @@ export const ConfirmPaymentButton: React.FC<{ order: Order; compact?: boolean }>
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
 
-  if (!can('payments') || !canConfirmPayment(order)) return null;
+  if (!may('payments.confirm') || !canConfirmPayment(order)) return null;
 
   const amountNum = Math.round(Number(amount));
   const needsRef = method !== 'cash_on_delivery';

@@ -1,6 +1,7 @@
-import { deleteDoc, doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, setDoc, writeBatch } from 'firebase/firestore';
 import { db } from './firebase';
-import type { Actor } from './operations';
+import { Actor, attempt, recordActivity } from './activity';
+import type { Product } from '../types';
 
 /**
  * Product photos uploaded by staff.
@@ -82,15 +83,24 @@ export async function storeProductImage(productId: string, image: PreparedImage,
 }
 
 /** Uploads a photo for an existing product (used from the product list). Name, price, stock stay as they are. */
-export async function replaceProductImage(productId: string, image: PreparedImage, actor: Actor): Promise<void> {
-  const ref = await storeProductImage(productId, image, actor);
-  await updateDoc(doc(db, 'products', productId), { imageUrl: ref, updatedAt: new Date().toISOString() });
+export async function replaceProductImage(product: Pick<Product, 'id' | 'name'>, image: PreparedImage, actor: Actor): Promise<void> {
+  await attempt(actor, photoEntry(product, 'Changed'), async () => pointAtImage(product, await storeProductImage(product.id, image, actor), actor, 'Changed'));
+}
+
+const photoEntry = (p: Pick<Product, 'id' | 'name'>, did: string) =>
+  ({ action: 'photo_changed', area: 'products' as const, productId: p.id, productName: p.name, summary: `${did} the photo of ${p.name}` });
+
+async function pointAtImage(product: Pick<Product, 'id' | 'name'>, imageUrl: string, actor: Actor, did: string) {
+  const batch = writeBatch(db);
+  const activityId = recordActivity(batch, actor, photoEntry(product, did));
+  batch.update(doc(db, 'products', product.id), { imageUrl, updatedAt: new Date().toISOString(), activityId });
+  await batch.commit();
 }
 
 /** Takes the photo off a product: it goes back to the placeholder and the stored photo is deleted. */
-export async function removeProductImage(productId: string): Promise<void> {
-  await updateDoc(doc(db, 'products', productId), { imageUrl: PLACEHOLDER_IMAGE, updatedAt: new Date().toISOString() });
-  await deleteDoc(doc(db, 'productImages', productId)).catch(() => undefined);
+export async function removeProductImage(product: Pick<Product, 'id' | 'name'>, actor: Actor): Promise<void> {
+  await attempt(actor, photoEntry(product, 'Removed'), () => pointAtImage(product, PLACEHOLDER_IMAGE, actor, 'Removed'));
+  await deleteDoc(doc(db, 'productImages', product.id)).catch(() => undefined);
 }
 
 /** Deletes a stored photo that is no longer used (after a product's photo changed to a non-uploaded one). */

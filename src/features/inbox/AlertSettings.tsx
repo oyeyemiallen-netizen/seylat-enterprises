@@ -16,6 +16,7 @@ const STAFF_CHOICES: Choice[] = [
   { id: 'orders', label: 'Orders', hint: 'New orders and cancellation requests.', sound: 'order', area: 'orders' },
   { id: 'payments', label: 'Payments', hint: 'Customers who say they have paid.', sound: 'payment', area: 'payments' },
   { id: 'support', label: 'Customer messages', hint: 'New enquiries, messages and complaints.', sound: 'message', area: 'support' },
+  { id: 'staff', label: 'Staff and security', hint: 'Acting Admin access, what they change, and unusual sign-ins.', sound: 'payment', area: 'staff' },
   { id: 'reminders', label: 'Reminders', hint: 'Every 15 minutes while something is still waiting.', sound: 'order' },
 ];
 

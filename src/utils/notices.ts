@@ -56,5 +56,15 @@ export function staffAlertText(a: NewStaffAlert): { title: string; body: string 
     case 'complaint': return { title: 'Customer complaint', body: `${a.customerName}: ${a.text}` };
     case 'enquiry': return { title: 'New enquiry', body: `${a.customerName}: ${a.text}` };
     case 'message': return { title: 'New message', body: `${a.customerName}: ${a.text}` };
+    case 'delegation_started': return { title: 'Acting Admin appointed', body: `${a.text}.` };
+    case 'delegation_expired': return { title: 'Acting Admin access expired', body: `${a.text}.` };
+    case 'delegation_revoked': return { title: 'Acting Admin access ended', body: `${a.text}.` };
+    case 'signed_in': return { title: 'Acting Admin signed in', body: `${a.text}.` };
+    case 'new_device': return { title: 'New device', body: `${a.text}. If you do not expect this, suspend the account.` };
+    case 'two_devices': return { title: 'Account opened on two devices', body: `${a.text}.` };
+    case 'failed_sign_ins': return { title: 'Wrong passwords', body: `${a.text}. If it was not them, suspend the account.` };
+    case 'payment_confirmed': return { title: 'Payment confirmed by Acting Admin', body: `${a.customerName}: ${a.text}.` };
+    case 'price_changed': return { title: 'Price changed by Acting Admin', body: `${a.customerName}: ${a.text}.` };
+    case 'stock_changed': return { title: 'Large stock change by Acting Admin', body: `${a.customerName}: ${a.text}.` };
   }
 }

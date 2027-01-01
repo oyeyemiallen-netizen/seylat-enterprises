@@ -31,7 +31,7 @@ export const SuggestCategories: React.FC<{ products: Product[] }> = ({ products 
 };
 
 const SuggestModal: React.FC<{ products: Product[]; onClose: () => void }> = ({ products, onClose }) => {
-  const { categories, categoriesSaved, runAction, showToast } = useApp();
+  const { actor, categories, categoriesSaved, runAction, showToast } = useApp();
   const [busy, setBusy] = useState<string | null>(null);
 
   // Every category a product can be put in: the existing ones, plus suggested ones that don't exist yet.
@@ -78,6 +78,7 @@ const SuggestModal: React.FC<{ products: Product[]; onClose: () => void }> = ({ 
   const labelOf = (id: string) => targets.find(t => t.id === id)?.label ?? 'Leave unsorted';
 
   const apply = async () => {
+    if (!actor) return;
     setBusy('Saving…');
     const ok = await runAction(async () => {
       // 1. Create only the new categories that will actually hold products.
@@ -86,7 +87,7 @@ const SuggestModal: React.FC<{ products: Product[]; onClose: () => void }> = ({ 
       const idFor = new Map<string, string>();
       for (const t of newOnes) {
         setBusy(`Creating “${t.label}”…`);
-        const created = await createCategory(t.label, current, saved);
+        const created = await createCategory(t.label, current, saved, actor);
         current = [...current, created];
         saved = true;
         idFor.set(t.id, created.id);
@@ -101,7 +102,8 @@ const SuggestModal: React.FC<{ products: Product[]; onClose: () => void }> = ({ 
       let done = 0;
       for (const [categoryId, ids] of byTarget) {
         setBusy(`Moving products… ${done}/${accepted}`);
-        await moveProductsToCategory(ids, categoryId);
+        const label = current.find(c => c.id === categoryId)?.label ?? categoryId;
+        await moveProductsToCategory(products.filter(p => ids.includes(p.id)).map(({ id, name }) => ({ id, name })), { id: categoryId, label }, actor);
         done += ids.length;
       }
       return true;

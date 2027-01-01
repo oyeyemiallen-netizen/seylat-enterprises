@@ -167,6 +167,95 @@ export const roleForPermissions = (perms: AdminPermission[]): StaffRole => {
   return STAFF_ROLES.find(r => r.permissions.length === wanted.length && r.permissions.every(p => wanted.includes(p)))?.id ?? 'custom';
 };
 
+/** One thing an Acting Admin can be allowed to do. The database rules hold the same list (delegable()). */
+export type DelegatedPermission =
+  | 'orders.view' | 'orders.accept' | 'orders.edit' | 'orders.status' | 'orders.cancel' | 'orders.assign'
+  | 'stock.view' | 'stock.receive' | 'stock.update' | 'stock.history'
+  | 'products.add' | 'products.edit' | 'products.price' | 'products.available' | 'products.discount'
+  | 'payments.view' | 'payments.evidence' | 'payments.confirm' | 'payments.reject' | 'payments.history'
+  | 'delivery.view' | 'delivery.progress' | 'delivery.confirm'
+  | 'customers.view' | 'customers.orders' | 'customers.reply'
+  | 'finance.sales' | 'finance.records';
+
+/** Temporary access on a staff member's profile. Written only by the owner; the rules check the times (ms). */
+export interface ActiveDelegation {
+  id: string;
+  permissions: DelegatedPermission[];
+  startsAt: number;
+  endsAt: number;
+  reason: string;
+}
+
+/** The permanent record of one Acting Admin appointment, at delegations/{id}. Owner only. */
+export interface DelegationRecord extends ActiveDelegation {
+  staffId: string;
+  staffName: string;
+  staffRole?: StaffRole;
+  /** 'active' also covers one that has not started, or has just run out and is not closed yet. */
+  status: 'active' | 'revoked' | 'expired' | 'replaced';
+  createdAt: number;
+  createdBy: string;
+  createdByName: string;
+  endedAt?: number;
+  endedBy?: string;
+  endedByName?: string;
+  /** When the owner marked its activity as reviewed. */
+  reviewedAt?: number;
+}
+
+/** What a person was acting as when they did something. */
+export type StaffPosition = 'owner' | 'acting' | StaffRole;
+
+export type ActivityArea = 'orders' | 'payments' | 'delivery' | 'stock' | 'products' | 'prices' | 'customers' | 'messages' | 'staff' | 'security' | 'settings';
+
+/** One line of the staff activity history, at staffActivity/{id}. Nobody can change or delete one. */
+export interface StaffActivity {
+  id: string;
+  by: string;
+  byName: string;
+  role: StaffPosition;
+  delegationId?: string;
+  action: string;
+  area: ActivityArea;
+  summary: string;
+  at: number;
+  result: 'success' | 'failed';
+  error?: string;
+  reason?: string;
+  productId?: string;
+  productName?: string;
+  orderId?: string;
+  orderNumber?: string;
+  customerName?: string;
+  staffId?: string;
+  staffName?: string;
+  before?: string;
+  after?: string;
+  device?: string;
+  /** Units of stock moved (negative: taken out). */
+  quantity?: number;
+}
+
+/** Where one staff account is open, at staffSessions/{uid}. */
+export interface StaffSession {
+  uid: string;
+  name: string;
+  signedInAt?: number;
+  seenAt: number;
+  /** `closed` once the person signed out on that device. */
+  devices: Record<string, { device: string; startedAt: number; seenAt: number; closed?: boolean }>;
+}
+
+/** Wrong passwords tried on one staff account within one hour, at loginAttempts/{key}_{hour}. */
+export interface LoginAttempts {
+  id: string;
+  key: string;
+  hour: number;
+  count: number;
+  at: number;
+  device: string;
+}
+
 /** One staff sign-in, at loginActivity/{id}. Append-only; only the owner can read it. */
 export interface LoginActivity {
   id: string;
@@ -200,6 +289,8 @@ export interface UserProfile {
   permissions?: AdminPermission[];
   /** Admins only: their job role (a preset of permissions). */
   staffRole?: StaffRole;
+  /** Admins only: temporary Acting Admin access, set by the owner. Missing when there is none. */
+  delegation?: ActiveDelegation;
   /** Admins only: login username, if one was set. */
   username?: string;
   createdBy?: string;
@@ -219,6 +310,8 @@ export interface OrderStatusChange {
   at: string;
   by: string;
   byName?: string;
+  /** Set when an Acting Admin did it. */
+  byRole?: 'acting';
   note?: string;
 }
 
@@ -348,6 +441,8 @@ export interface OrderEditRecord {
   refundDue: number;
   by: string;
   byName: string;
+  /** Set when it was done with temporary Acting Admin access. */
+  byRole?: 'acting';
   at: string;
 }
 
@@ -430,6 +525,8 @@ export interface DiscountRecord {
   approvedByName: string;
   /** Who wrote this record (the customer's own account for automatic discounts). */
   by: string;
+  /** Set when it was done with temporary Acting Admin access. */
+  byRole?: 'acting';
   at: string;
 }
 
@@ -470,6 +567,8 @@ export interface PaymentRecord {
   receiptNumber?: string;
   by: string;
   byName: string;
+  /** Set when it was done with temporary Acting Admin access. */
+  byRole?: 'acting';
   at: string;
 }
 
@@ -506,6 +605,8 @@ export interface InventoryTransaction {
   reason?: string;
   by: string;
   byName?: string;
+  /** Set when it was done with temporary Acting Admin access. */
+  byRole?: 'acting';
   at: string;
 }
 
@@ -517,6 +618,8 @@ export interface PriceChange {
   newPrice: number;
   by: string;
   byName?: string;
+  /** Set when it was done with temporary Acting Admin access. */
+  byRole?: 'acting';
   at: string;
 }
 
@@ -651,15 +754,21 @@ export interface InboxItem {
 }
 
 /** The permission an alert for staff belongs to. */
-export type AlertArea = 'orders' | 'payments' | 'support';
-export type StaffAlertKind = 'new_order' | 'cancel_request' | 'payment_submitted' | 'enquiry' | 'complaint' | 'message';
+export type AlertArea = 'orders' | 'payments' | 'support' | 'staff';
+/** What the owner is told about staff: a line of the activity history, or wrong passwords on a staff account. */
+export type OwnerAlertKind =
+  | 'delegation_started' | 'delegation_expired' | 'delegation_revoked' | 'signed_in' | 'new_device' | 'two_devices'
+  | 'failed_sign_ins' | 'payment_confirmed' | 'price_changed' | 'stock_changed';
+export type StaffAlertKind = 'new_order' | 'cancel_request' | 'payment_submitted' | 'enquiry' | 'complaint' | 'message' | OwnerAlertKind;
 
 /** staffAlerts/{area}/items/{id}, before it has a time. */
 export interface NewStaffAlert {
   id: string;
   area: AlertArea;
   kind: StaffAlertKind;
+  /** The customer it is about; for the owner's staff alerts, the staff member. */
   customerName: string;
+  activityId?: string;
   orderId?: string;
   orderNumber?: string;
   conversationId?: string;
@@ -668,7 +777,7 @@ export interface NewStaffAlert {
 export interface StaffAlert extends NewStaffAlert { at: number }
 
 /** What a person can make quiet. Customers have the first three, staff the rest ('orders' is in both). */
-export type AlertCategory = 'orders' | 'chat' | 'announcements' | 'payments' | 'support' | 'reminders';
+export type AlertCategory = 'orders' | 'chat' | 'announcements' | 'payments' | 'support' | 'reminders' | 'staff';
 export interface AlertPrefs {
   sound: boolean;
   /** 0 to 1. */

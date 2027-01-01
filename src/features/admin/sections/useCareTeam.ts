@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../../context/AppContext';
 import { SupportAgent } from '../../../types';
 import { isAgentHere, watchAgents } from '../../../services/supportDesk';
+import { actingPermissions } from '../../../utils/delegation';
 import { useAdmins } from './useAdminData';
 
 export type Presence = 'online' | 'away' | 'offline';
@@ -25,7 +26,7 @@ export function useCareTeam(): CareMember[] {
     const byId = new Map<string, CareMember>();
     const presence = (a?: SupportAgent): Presence => (!a || !isAgentHere(a, now) ? 'offline' : a.available ? 'online' : 'away');
     // The owner sees who is still allowed; others see everyone who has been here, and the database checks the rest.
-    const allowed = isOwner && !admins.loading ? new Set(admins.data.filter(p => p.status === 'active' && p.permissions?.includes('support')).map(p => p.id)) : null;
+    const allowed = isOwner && !admins.loading ? new Set(admins.data.filter(p => p.status === 'active' && (p.permissions?.includes('support') || actingPermissions(p, now).includes('customers.reply'))).map(p => p.id)) : null;
     for (const a of agents) if (!allowed || allowed.has(a.uid) || a.uid === staffUser?.id) byId.set(a.uid, { id: a.uid, name: a.name, presence: presence(a) });
     if (allowed) for (const p of admins.data) if (allowed.has(p.id) && !byId.has(p.id)) byId.set(p.id, { id: p.id, name: p.name, presence: 'offline' });
     if (staffUser && !byId.has(staffUser.id)) byId.set(staffUser.id, { id: staffUser.id, name: staffUser.name, presence: 'online' });

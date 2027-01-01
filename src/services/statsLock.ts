@@ -1,12 +1,11 @@
 import { deleteApp, initializeApp, FirebaseApp } from 'firebase/app';
 import {
-  createUserWithEmailAndPassword, EmailAuthProvider, inMemoryPersistence, initializeAuth, reauthenticateWithCredential,
-  reauthenticateWithPopup, signInWithEmailAndPassword,
+  createUserWithEmailAndPassword, inMemoryPersistence, initializeAuth, signInWithEmailAndPassword,
 } from 'firebase/auth';
 import { deleteDoc, doc, Firestore, getFirestore, serverTimestamp, setDoc } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { auth, db, googleProvider } from './firebase';
-import { AuthFlowError, currentUserHasPassword, MIN_PASSWORD_LENGTH } from './auth';
+import { auth, db } from './firebase';
+import { AuthFlowError, confirmIdentity, MIN_PASSWORD_LENGTH } from './auth';
 import { nowIso } from '../utils/format';
 
 /**
@@ -43,7 +42,6 @@ const describe = (err: unknown): Error => {
   if (['auth/invalid-credential', 'auth/wrong-password', 'auth/invalid-login-credentials', 'auth/user-not-found'].includes(code)) {
     return new AuthFlowError('Incorrect Sales Statistics password.');
   }
-  if (code === 'auth/user-mismatch') return new AuthFlowError('Choose the same Google account you are signed in with.');
   return err as Error;
 };
 
@@ -87,16 +85,7 @@ export async function openStatsSession(config: StatsLockConfig, password: string
  */
 export async function setStatsPassword(newPassword: string, ownerPassword: string, by: { uid: string; name: string }): Promise<void> {
   if (newPassword.length < MIN_PASSWORD_LENGTH) throw new AuthFlowError(`Use at least ${MIN_PASSWORD_LENGTH} characters.`);
-  const user = auth.currentUser;
-  if (!user?.email) throw new AuthFlowError('You are not signed in.');
-  try {
-    if (currentUserHasPassword()) await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, ownerPassword));
-    else await reauthenticateWithPopup(user, googleProvider);
-  } catch (err) {
-    const e = describe(err);
-    throw e.message === 'Incorrect Sales Statistics password.' ? new AuthFlowError('Your own login password is not correct.') : e;
-  }
-  await user.getIdToken(true);
+  await confirmIdentity(ownerPassword);
 
   const app = lockApp();
   try {

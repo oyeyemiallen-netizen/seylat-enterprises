@@ -151,11 +151,12 @@ const FeaturedProducts: React.FC = () => {
 };
 
 const CategoryOrder: React.FC = () => {
-  const { categories, categoriesSaved, runAction } = useApp();
+  const { categories, categoriesSaved, runAction, actor } = useApp();
   const [busy, setBusy] = useState(false);
   const move = async (id: string, dir: -1 | 1) => {
+    if (!actor) return;
     setBusy(true);
-    await runAction(() => moveCategory(id, dir, categories, categoriesSaved));
+    await runAction(() => moveCategory(id, dir, categories, categoriesSaved, actor));
     setBusy(false);
   };
   return (

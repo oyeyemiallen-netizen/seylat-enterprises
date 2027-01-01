@@ -1,18 +1,22 @@
 import React, { useMemo, useState } from 'react';
-import {
-  UserPlus, ShieldCheck, Loader2, Ban, CheckCircle2, UserMinus, Mail, Crown, History, Users, KeyRound, Lock,
-} from 'lucide-react';
-import { doc, updateDoc } from 'firebase/firestore';
+import { UserPlus, UserCheck, Loader2, UserMinus, Mail, Crown, History, Users, KeyRound } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import {
-  AccountStatus, AdminPermission, ALL_ADMIN_PERMISSIONS, roleForPermissions, STAFF_ROLES, StaffRole, staffRoleLabel, UserProfile,
+  AccountStatus, AdminPermission, ALL_ADMIN_PERMISSIONS, DelegationRecord, roleForPermissions, STAFF_ROLES, StaffRole, UserProfile,
 } from '../../../types';
-import { db, describeFirebaseError } from '../../../services/firebase';
+import { describeFirebaseError } from '../../../services/firebase';
+import { saveStaffAccount } from '../../../services/delegation';
 import { createStaffAccount, removeStaffAccess, sendStaffPasswordLink } from '../../../services/auth';
-import { formatDate, formatDateTime, isLikelyEmail, nowIso } from '../../../utils/format';
+import { formatDate, formatDateTime, isLikelyEmail } from '../../../utils/format';
+import { formatMs, permissionLabel } from '../../../utils/delegation';
 import { TextField, FormMessage } from '../../../components/FormFields';
 import { Btn, Card, EmptyState, Modal, SectionHeader } from './ui';
 import { useAdmins, useLoginActivity } from './useAdminData';
+import { StaffHelp, StaffTable, StatusChip } from './StaffTable';
+import { AppointModal } from './AppointModal';
+import { ActivityHistory, HistoryStart } from './ActivityHistory';
+import { SecurityPanel } from './SecurityPanel';
+import { useIdentityCheck } from './IdentityCheck';
 
 const PERMISSION_LABELS: Record<AdminPermission, string> = {
   orders: 'Orders: view, set transport fees, process and update delivery',
@@ -26,124 +30,126 @@ const PERMISSION_LABELS: Record<AdminPermission, string> = {
   announcements: 'Announcements & notifications: send messages to customers',
 };
 
+type Tab = 'staff' | 'history' | 'appointments' | 'security';
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'staff', label: 'Staff' },
+  { id: 'history', label: 'Activity history' },
+  { id: 'appointments', label: 'Acting Admin record' },
+  { id: 'security', label: 'Security' },
+];
+export interface AccessView extends HistoryStart { tab: Tab }
+
 /**
- * Owner only. Staff accounts, their roles and permissions, access recovery and sign-in activity.
- * Every change here is also enforced by the database rules: only an active owner can create, change
- * or remove staff, and nobody can change or remove the owner account.
+ * STAFF MANAGEMENT / ADMIN DELEGATION, owner only: staff accounts and their permissions, appointing an Acting
+ * Admin for a while, everything staff have done, and sign-in security. Every change here is also enforced by the
+ * database rules: only an active owner can create, change or remove staff or give access, and nobody can change
+ * or remove the owner account.
  */
-export const AccessSection: React.FC = () => {
-  const { staffUser } = useApp();
+export const AccessSection: React.FC<{ view?: AccessView }> = ({ view }) => {
+  const { staffUser, office } = useApp();
   const admins = useAdmins(true);
-  const activity = useLoginActivity(true);
+  const logins = useLoginActivity(true);
+  const [tab, setTab] = useState<Tab>(view?.tab ?? 'staff');
+  const [history, setHistory] = useState<HistoryStart & { n: number }>({ by: view?.by, delegationId: view?.delegationId, n: 0 });
   const [creating, setCreating] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; part: 'details' | 'permissions' } | null>(null);
+  const [appointing, setAppointing] = useState<{ person?: UserProfile } | null>(null);
 
   const lastLogin = useMemo(() => {
     const m = new Map<string, string>();
-    for (const a of activity.data) if (!m.has(a.uid)) m.set(a.uid, a.at);
+    for (const a of logins.data) if (!m.has(a.uid)) m.set(a.uid, a.at);
     return m;
-  }, [activity.data]);
+  }, [logins.data]);
 
   const staff = [...admins.data].sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === 'active' ? -1 : 1));
-  const activeCount = staff.filter(a => a.status === 'active').length;
-  const editing = staff.find(a => a.id === editingId) ?? null;
+  const active = staff.filter(a => a.status === 'active');
+  const edited = staff.find(a => a.id === editing?.id) ?? null;
+  const showHistory = (start: HistoryStart) => { setHistory(h => ({ ...start, n: h.n + 1 })); setTab('history'); };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        title="User & Access Management"
-        subtitle="Create staff accounts, choose what each person can do, and revoke access when someone leaves."
-        actions={<Btn tone="primary" onClick={() => setCreating(true)}><UserPlus className="w-4 h-4" /> Create account</Btn>}
+        title="Staff Management / Admin Delegation"
+        subtitle="Who works here, what each person may do, and everything they did."
+        actions={<>
+          <Btn onClick={() => setCreating(true)}><UserPlus className="w-4 h-4" /> Add Staff</Btn>
+          <Btn tone="primary" onClick={() => setAppointing({})}><UserCheck className="w-4 h-4" /> Appoint Acting Admin</Btn>
+        </>}
       />
 
-      <div className="grid sm:grid-cols-2 xl:grid-cols-4 gap-3">
-        {STAFF_ROLES.map(r => (
-          <div key={r.id} className="p-4 rounded-2xl bg-white/80 backdrop-blur border border-emerald-100 shadow-sm">
-            <p className="text-sm font-extrabold text-emerald-950">{r.label}</p>
-            <p className="text-xs text-slate-600 mt-1">{r.summary}</p>
-            <p className="text-[11px] font-bold text-amber-700 mt-2">{staff.filter(a => a.staffRole === r.id && a.status === 'active').length} active</p>
-          </div>
+      {office.status === 'unavailable' && <FormMessage kind="error">Some staff records could not be loaded. Check your connection and refresh the page.</FormMessage>}
+
+      <div role="tablist" aria-label="Staff management" className="flex gap-1.5 overflow-x-auto no-scrollbar">
+        {TABS.map(x => (
+          <button key={x.id} role="tab" aria-selected={tab === x.id} onClick={() => setTab(x.id)}
+            className={`px-3.5 min-h-[40px] text-sm font-bold rounded-xl whitespace-nowrap ${tab === x.id ? 'bg-emerald-800 text-white' : 'bg-white border border-slate-200 text-slate-700'}`}>{x.label}</button>
         ))}
       </div>
 
-      <Card title={`Staff accounts (${activeCount} active)`} icon={Users}>
-        <div className="divide-y divide-slate-100 -my-2">
+      {tab === 'staff' ? (
+        <>
           {staffUser && (
-            <div className="py-3 flex items-center gap-3">
+            <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-sm flex items-center gap-3">
               <Avatar name={staffUser.name} owner />
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-bold text-slate-900 truncate">{staffUser.name} <span className="text-[11px] font-semibold text-slate-500">(you)</span></p>
-                <p className="text-[11px] text-slate-500 truncate">{staffUser.email}</p>
+                <p className="text-[11px] text-slate-500 truncate">Account owner. No one else can change or remove this account.</p>
               </div>
-              <span className="text-[11px] font-bold px-2 py-1 rounded-lg bg-amber-100 text-amber-900 flex items-center gap-1"><Crown className="w-3 h-3" /> Owner</span>
-              <span className="hidden sm:flex text-[11px] text-slate-400 items-center gap-1" title="The owner account cannot be changed or removed by anyone else"><Lock className="w-3 h-3" /> Protected</span>
+              <span className="text-[11px] font-bold px-2 py-1 rounded-lg bg-amber-100 text-amber-900 flex items-center gap-1 whitespace-nowrap"><Crown className="w-3 h-3" /> Main Admin</span>
             </div>
           )}
-          {admins.loading ? (
-            <p className="py-4 text-xs text-slate-500"><Loader2 className="w-3.5 h-3.5 animate-spin inline mr-1" /> Loading…</p>
-          ) : admins.error ? (
-            <p className="py-4 text-xs text-rose-700">{admins.error}</p>
-          ) : staff.length === 0 ? (
-            <div className="py-2"><EmptyState icon={UserPlus} title="No staff accounts yet" text="Use “Create account” to invite a manager, sales, inventory or customer care staff member." /></div>
-          ) : staff.map(a => (
-            <button key={a.id} onClick={() => setEditingId(a.id)} className={`w-full py-3 flex items-center gap-3 text-left hover:bg-slate-50 rounded-xl px-1 ${a.status === 'deactivated' ? 'opacity-60' : ''}`}>
-              <Avatar name={a.name} />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-bold text-slate-900 truncate">{a.name}</p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {a.email}{a.username ? ` · @${a.username}` : ''} · {lastLogin.has(a.id) ? `last sign-in ${formatDateTime(lastLogin.get(a.id)!)}` : 'not signed in yet'}
-                </p>
-              </div>
-              <span className="text-[11px] font-bold px-2 py-1 rounded-lg bg-emerald-50 text-emerald-900 border border-emerald-100 whitespace-nowrap">{staffRoleLabel(a)}</span>
-              <StatusChip status={a.status} />
-            </button>
-          ))}
-        </div>
-      </Card>
-
-      <Card title="Sign-in activity" icon={History}>
-        {activity.loading ? (
-          <p className="text-xs text-slate-500">Loading…</p>
-        ) : activity.error ? (
-          <p className="text-xs text-rose-700">{activity.error}</p>
-        ) : activity.data.length === 0 ? (
-          <p className="text-xs text-slate-500">No staff sign-ins recorded yet. Each owner and staff sign-in is listed here from now on.</p>
-        ) : (
-          <div className="divide-y divide-slate-100 -my-2 max-h-[420px] overflow-y-auto">
-            {activity.data.map(a => (
-              <div key={a.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                <div className="min-w-0">
-                  <p className="font-bold text-slate-900 truncate">{a.name} <span className="font-semibold text-slate-500">· {staffRoleLabel(a)}</span></p>
-                  <p className="text-[11px] text-slate-500">{a.method === 'google' ? 'Google sign-in' : 'Password sign-in'} · {a.device}</p>
-                </div>
-                <p className="text-[11px] text-slate-600 tabular-nums whitespace-nowrap">{formatDateTime(a.at)}</p>
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
-
-      <p className="text-[11px] text-slate-500 flex items-start gap-1.5">
-        <ShieldCheck className="w-3.5 h-3.5 mt-px shrink-0 text-emerald-700" />
-        Passwords are never shown to anyone. New staff and password resets get a secure link by email to set their own password.
-        Staff are signed out automatically after 30 minutes without activity, and after 12 hours in total.
-      </p>
+          <Card title={`Staff accounts (${active.length} active)`} icon={Users}>
+            {admins.loading ? <p className="text-xs text-slate-500"><Loader2 className="w-3.5 h-3.5 animate-spin inline mr-1" /> Loading…</p>
+              : admins.error ? <p className="text-xs text-rose-700">{admins.error}</p>
+              : staff.length === 0 ? <EmptyState icon={UserPlus} title="No staff accounts yet" text="Use “Add Staff” to invite a manager, sales, inventory or customer care staff member. You can then appoint one of them as Acting Admin." />
+              : <StaffTable staff={staff} lastLogin={lastLogin} actions={{
+                  edit: s => setEditing({ id: s.id, part: 'details' }),
+                  permissions: s => setEditing({ id: s.id, part: 'permissions' }),
+                  appoint: s => setAppointing({ person: s }),
+                  activity: s => showHistory({ by: s.id }),
+                }} />}
+          </Card>
+          <StaffHelp />
+        </>
+      ) : tab === 'history' ? <ActivityHistory key={history.n} start={history} />
+        : tab === 'appointments' ? <Appointments onOpen={d => showHistory({ delegationId: d.id })} />
+        : <SecurityPanel logins={logins} />}
 
       {creating && <CreateStaffModal onClose={() => setCreating(false)} />}
-      {editing && <EditStaffModal staff={editing} lastLogin={lastLogin.get(editing.id)} onClose={() => setEditingId(null)} />}
+      {edited && editing && <EditStaffModal staff={edited} part={editing.part} lastLogin={lastLogin.get(edited.id)} onClose={() => setEditing(null)} />}
+      {appointing && <AppointModal staff={active} person={appointing.person} onClose={() => setAppointing(null)} />}
     </div>
+  );
+};
+
+/** Every appointment ever made: who, why, for how long, with what, and how it ended. */
+const Appointments: React.FC<{ onOpen: (d: DelegationRecord) => void }> = ({ onOpen }) => {
+  const { office, now } = useApp();
+  const status = (d: DelegationRecord) => (d.status === 'revoked' ? 'Revoked' : d.status === 'replaced' ? 'Changed' : d.status === 'expired' || now >= d.endsAt ? 'Expired' : now < d.startsAt ? 'Not started' : 'Active');
+  return (
+    <Card title="Acting Admin record" icon={History}>
+      {office.delegations.length === 0 ? <EmptyState icon={UserCheck} title="No one has been Acting Admin yet" /> : (
+        <ul className="divide-y divide-slate-100 -my-3">
+          {office.delegations.map(d => (
+            <li key={d.id} className="py-3 text-xs space-y-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-bold text-slate-900">{d.staffName} <span className={`ml-1 text-[11px] px-2 py-0.5 rounded-lg ${status(d) === 'Active' ? 'bg-amber-400 text-amber-950' : 'bg-slate-100 text-slate-700'}`}>{status(d)}</span></p>
+                <Btn small onClick={() => onOpen(d)}><History className="w-3.5 h-3.5" /> What they did</Btn>
+              </div>
+              <p className="text-slate-700">{formatMs(d.startsAt)} to {formatMs(d.endsAt)}{d.status !== 'active' && d.status !== 'expired' && d.endedAt ? `, ended ${formatMs(d.endedAt)} by ${d.endedByName}` : ''}</p>
+              <p className="text-slate-600">Reason: {d.reason}</p>
+              <details><summary className="cursor-pointer font-semibold text-emerald-900">{d.permissions.length} permissions</summary><p className="mt-1 text-slate-700">{d.permissions.map(permissionLabel).join(', ')}</p></details>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   );
 };
 
 const Avatar: React.FC<{ name: string; owner?: boolean }> = ({ name, owner }) => (
   <span className={`w-9 h-9 rounded-xl text-sm font-extrabold flex items-center justify-center shrink-0 ${owner ? 'bg-amber-400 text-amber-950' : 'bg-emerald-700 text-white'}`}>
     {name.trim().charAt(0).toUpperCase() || '?'}
-  </span>
-);
-
-const StatusChip: React.FC<{ status: AccountStatus }> = ({ status }) => (
-  <span className={`text-[10px] font-extrabold uppercase tracking-wide px-2 py-1 rounded-lg ${status === 'active' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-    {status === 'active' ? 'Active' : 'Deactivated'}
   </span>
 );
 
@@ -186,13 +192,14 @@ const StatusPicker: React.FC<{ value: AccountStatus; onChange: (s: AccountStatus
     <span className="block text-xs font-bold text-slate-700 mb-1">Account status</span>
     <select value={value} onChange={e => onChange(e.target.value as AccountStatus)} className="w-full px-3 py-2.5 text-sm rounded-xl border border-slate-200 bg-white">
       <option value="active">Active: can sign in once they set a password</option>
-      <option value="deactivated">Deactivated: created, but cannot sign in yet</option>
+      <option value="deactivated">Suspended: created, but cannot sign in yet</option>
     </select>
   </label>
 );
 
 const CreateStaffModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
-  const { staffUser, showToast } = useApp();
+  const { actor, showToast } = useApp();
+  const identity = useIdentityCheck();
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
@@ -208,10 +215,10 @@ const CreateStaffModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     if (name.trim().length < 2) return setError('Enter the person\'s full name.');
     if (!isLikelyEmail(email)) return setError('Enter a valid email address. The password setup link is sent there.');
     if (perms.length === 0) return setError('Choose a role or at least one area of access.');
-    if (!staffUser) return;
+    if (!actor || !(await identity.ask('Creating a staff account'))) return;
     setBusy(true);
     try {
-      await createStaffAccount({ name, email, phone, username, permissions: perms, staffRole: roleForPermissions(perms), status }, staffUser.id);
+      await createStaffAccount({ name, email, phone, username, permissions: perms, staffRole: roleForPermissions(perms), status }, actor);
       showToast(`Account created. ${name.trim().split(' ')[0]} will get an email at ${email.trim()} to set their own password.`);
       onClose();
     } catch (err) {
@@ -222,7 +229,7 @@ const CreateStaffModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   };
 
   return (
-    <Modal title="Create staff account" onClose={onClose}>
+    <Modal title="Add staff" onClose={onClose}>
       <form onSubmit={submit} className="space-y-3" noValidate>
         <TextField label="Full name" value={name} onChange={e => setName(e.target.value)} required />
         <TextField label="Email address (their login)" type="email" value={email} onChange={e => setEmail(e.target.value)} required autoComplete="off" />
@@ -241,43 +248,37 @@ const CreateStaffModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <Btn type="submit" tone="primary" disabled={busy}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Mail className="w-4 h-4" />} Create & send invitation</Btn>
         </div>
       </form>
+      {identity.dialog}
     </Modal>
   );
 };
 
-const EditStaffModal: React.FC<{ staff: UserProfile; lastLogin?: string; onClose: () => void }> = ({ staff, lastLogin, onClose }) => {
-  const { runAction } = useApp();
+const EditStaffModal: React.FC<{ staff: UserProfile; part: 'details' | 'permissions'; lastLogin?: string; onClose: () => void }> = ({ staff, part, lastLogin, onClose }) => {
+  const { runAction, actor } = useApp();
+  const identity = useIdentityCheck();
   const [name, setName] = useState(staff.name);
   const [phone, setPhone] = useState(staff.phone);
   const [perms, setPerms] = useState<AdminPermission[]>(staff.permissions ?? []);
   const [busy, setBusy] = useState(false);
-  const [confirm, setConfirm] = useState<'remove' | 'deactivate' | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const deactivated = staff.status === 'deactivated';
 
   const save = async () => {
     setError(null);
     if (name.trim().length < 2) return setError('Enter their full name.');
-    if (perms.length === 0) return setError('Choose a role or at least one area. To stop all access, deactivate the account instead.');
+    if (part === 'permissions' && perms.length === 0) return setError('Choose a role or at least one area. To stop all access, suspend the account instead.');
+    if (!actor || (part === 'permissions' && !(await identity.ask('Changing what a staff member can do')))) return;
     setBusy(true);
     const ok = await runAction(
-      () => updateDoc(doc(db, 'users', staff.id), { name: name.trim(), phone: phone.trim(), permissions: perms, staffRole: roleForPermissions(perms), updatedAt: nowIso() }).then(() => true),
+      () => saveStaffAccount(staff, { name: name.trim(), phone: phone.trim(), permissions: perms, staffRole: roleForPermissions(perms) }, actor).then(() => true),
       `${name.trim()}'s account saved`
     );
     setBusy(false);
     if (ok) onClose();
   };
 
-  const setStatus = async (next: AccountStatus) => {
-    setConfirm(null);
-    await runAction(
-      () => updateDoc(doc(db, 'users', staff.id), { status: next, updatedAt: nowIso() }),
-      next === 'active' ? `${staff.name} can sign in again` : `${staff.name} is deactivated and signed out everywhere`
-    );
-  };
-
   return (
-    <Modal title={staff.name} onClose={onClose}>
+    <Modal title={part === 'permissions' ? `Permissions · ${staff.name}` : `Edit staff · ${staff.name}`} onClose={onClose}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
           <StatusChip status={staff.status} />
@@ -286,55 +287,52 @@ const EditStaffModal: React.FC<{ staff: UserProfile; lastLogin?: string; onClose
           <span>· {lastLogin ? `last sign-in ${formatDateTime(lastLogin)}` : 'not signed in yet'}</span>
         </div>
 
-        <div className="grid sm:grid-cols-2 gap-3">
-          <TextField label="Full name" value={name} onChange={e => setName(e.target.value)} />
-          <TextField label="Phone number" type="tel" value={phone} onChange={e => setPhone(e.target.value)} />
-        </div>
-        <RolePicker perms={perms} onChange={setPerms} />
+        {part === 'permissions' ? (
+          <>
+            <p className="text-xs text-slate-600">Their normal, permanent access. For temporary access while you are away, use Appoint Acting Admin.</p>
+            <RolePicker perms={perms} onChange={setPerms} />
+          </>
+        ) : (
+          <div className="grid sm:grid-cols-2 gap-3">
+            <TextField label="Full name" value={name} onChange={e => setName(e.target.value)} />
+            <TextField label="Phone number" type="tel" value={phone} onChange={e => setPhone(e.target.value)} />
+          </div>
+        )}
         {error && <FormMessage kind="error">{error}</FormMessage>}
         <div className="flex justify-end">
           <Btn tone="primary" disabled={busy} onClick={save}>{busy && <Loader2 className="w-4 h-4 animate-spin" />} Save changes</Btn>
         </div>
 
-        <div className="pt-4 border-t border-slate-100 space-y-2">
-          <p className="text-xs font-bold text-slate-700">Access</p>
-          <div className="flex flex-wrap gap-2">
-            <Btn small onClick={() => runAction(() => sendStaffPasswordLink(staff.email), `Password reset link sent to ${staff.email}`)}>
-              <KeyRound className="w-3.5 h-3.5" /> Send password reset link
-            </Btn>
-            {deactivated ? (
-              <Btn small tone="primary" onClick={() => setStatus('active')}><CheckCircle2 className="w-3.5 h-3.5" /> Reactivate</Btn>
-            ) : (
-              <Btn small onClick={() => setConfirm('deactivate')}><Ban className="w-3.5 h-3.5" /> Deactivate</Btn>
-            )}
-            <Btn small tone="danger" onClick={() => setConfirm('remove')}><UserMinus className="w-3.5 h-3.5" /> Revoke access permanently</Btn>
+        {part === 'details' && (
+          <div className="pt-4 border-t border-slate-100 space-y-2">
+            <p className="text-xs font-bold text-slate-700">Login</p>
+            <div className="flex flex-wrap gap-2">
+              <Btn small onClick={() => runAction(() => sendStaffPasswordLink(staff.email), `Password reset link sent to ${staff.email}`)}>
+                <KeyRound className="w-3.5 h-3.5" /> Send password reset link
+              </Btn>
+              <Btn small tone="danger" onClick={() => setRemoving(true)}><UserMinus className="w-3.5 h-3.5" /> Remove account permanently</Btn>
+            </div>
+            <p className="text-[11px] text-slate-500">The reset link lets them choose a new password themselves; you never see it.</p>
           </div>
-          <p className="text-[11px] text-slate-500">
-            The reset link lets them choose a new password themselves; you never see it. Deactivating stops their access at once and can be undone.
-          </p>
-        </div>
+        )}
 
-        {confirm && (
+        {removing && (
           <div className="p-3 rounded-2xl border border-rose-200 bg-rose-50 space-y-2">
             <p className="text-xs text-rose-900">
-              {confirm === 'deactivate'
-                ? `${staff.name} will be signed out on every device and won't be able to sign in until you reactivate them.`
-                : `${staff.name}'s staff account will be removed (for someone who has left). Their sign-in will no longer open anything. Orders, stock records and activity they were part of are kept. This can't be undone; to give access again, create a new account.`}
+              {staff.name}'s staff account will be removed, for someone who has left. Their sign-in will no longer open anything. Orders, stock records and everything they did are kept. This cannot be undone; to give access again, create a new account. To stop access for now, use Suspend Account instead.
             </p>
             <div className="flex justify-end gap-2">
-              <Btn small tone="ghost" onClick={() => setConfirm(null)}>Cancel</Btn>
-              {confirm === 'deactivate' ? (
-                <Btn small tone="danger" onClick={() => setStatus('deactivated')}>Deactivate</Btn>
-              ) : (
-                <Btn small tone="danger" onClick={async () => {
-                  const ok = await runAction(() => removeStaffAccess(staff).then(() => true), `${staff.name}'s access has been revoked`);
-                  if (ok) onClose();
-                }}>Revoke access</Btn>
-              )}
+              <Btn small tone="ghost" onClick={() => setRemoving(false)}>Cancel</Btn>
+              <Btn small tone="danger" onClick={async () => {
+                if (!actor) return;
+                const ok = await runAction(() => removeStaffAccess(staff, actor).then(() => true), `${staff.name}'s account has been removed`);
+                if (ok) onClose();
+              }}>Remove account</Btn>
             </div>
           </div>
         )}
       </div>
+      {identity.dialog}
     </Modal>
   );
 };

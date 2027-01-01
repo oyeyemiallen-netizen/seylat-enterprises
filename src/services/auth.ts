@@ -7,16 +7,19 @@ import {
   sendEmailVerification,
   updateProfile as updateAuthProfile,
   reauthenticateWithCredential,
+  reauthenticateWithPopup,
   updatePassword,
   linkWithCredential,
   EmailAuthProvider,
   User as FirebaseUser,
 } from 'firebase/auth';
-import { addDoc, collection, doc, getDoc, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
+import { serverTimestamp, addDoc, collection, doc, getDoc, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { auth, db, googleProvider, getStaffCreationAuth } from './firebase';
 import { releaseDevice } from './push';
 import { leaveDesk } from './supportDesk';
-import { AccountStatus, AdminPermission, DeliveryAddress, LoginActivity, StaffRole, UserProfile, UserRole } from '../types';
+import { closeSession, countFailedSignIn, deviceSummary, markReauthentication } from './staffSessions';
+import { Actor, recordActivity } from './activity';
+import { AccountStatus, AdminPermission, DeliveryAddress, LoginActivity, StaffRole, staffRoleLabel, UserProfile, UserRole } from '../types';
 import { isLikelyEmail, normalizePhone, nowIso } from '../utils/format';
 
 /** The business owner's Google account; the database rules recognise it for first-time setup. */
@@ -71,10 +74,15 @@ export async function fetchProfile(uid: string): Promise<UserProfile | null> {
   return snap.exists() ? (snap.data() as UserProfile) : null;
 }
 
+const WRONG_PASSWORD = ['auth/invalid-credential', 'auth/wrong-password', 'auth/invalid-login-credentials'];
+
 /** Signs in with email, phone or username and returns the person's profile. */
 export async function signInWithIdentifier(identifier: string, password: string): Promise<UserProfile | null> {
   const email = await resolveLoginEmail(identifier);
-  const cred = await signInWithEmailAndPassword(auth, email, password);
+  const cred = await signInWithEmailAndPassword(auth, email, password).catch(err => {
+    if (WRONG_PASSWORD.includes((err as { code?: string })?.code ?? '')) void countFailedSignIn(email);
+    throw err;
+  });
   const profile = await fetchProfile(cred.user.uid);
   if (profile?.status === 'deactivated') {
     await signOut(auth);
@@ -190,6 +198,30 @@ export async function changePassword(currentPassword: string, newPassword: strin
 
 export const currentUserHasPassword = () => (auth.currentUser ? hasPasswordLogin(auth.currentUser) : false);
 
+/** How long ago the signed-in person last proved who they are, in milliseconds. */
+async function sinceSignIn(user: FirebaseUser): Promise<number> {
+  return Date.now() - Number((await user.getIdTokenResult()).claims.auth_time) * 1000;
+}
+/** The database asks for a sign-in within five minutes; a minute is kept for filling in the form. */
+export const recentlySignedIn = async () => Boolean(auth.currentUser && (await sinceSignIn(auth.currentUser)) < 4 * 60_000);
+
+/** Proves that the person at the screen is the account's owner, before a sensitive change. */
+export async function confirmIdentity(password: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user?.email) throw new AuthFlowError('You are not signed in.');
+  try {
+    if (hasPasswordLogin(user)) await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
+    else await reauthenticateWithPopup(user, googleProvider);
+  } catch (err) {
+    const code = (err as { code?: string })?.code ?? '';
+    if (WRONG_PASSWORD.includes(code)) throw new AuthFlowError('Your own login password is not correct.');
+    if (code === 'auth/user-mismatch') throw new AuthFlowError('Choose the same Google account you are signed in with.');
+    throw err;
+  }
+  await user.getIdToken(true);
+  markReauthentication(Number((await user.getIdTokenResult()).claims.auth_time) * 1000);
+}
+
 /**
  * Google sign-in for staff. The owner's verified Google account sets up the owner profile
  * the first time; anyone else must already have a staff profile.
@@ -229,14 +261,6 @@ export async function signInStaffWithGoogle(): Promise<UserProfile> {
   return profile;
 }
 
-/** A short, non-identifying description of the browser and device, for the login activity log. */
-function deviceSummary(): string {
-  const ua = navigator.userAgent;
-  const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad/i.test(ua) ? 'iPhone/iPad' : /Windows/i.test(ua) ? 'Windows' : /Mac OS/i.test(ua) ? 'Mac' : /Linux/i.test(ua) ? 'Linux' : 'Other';
-  const browser = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
-  return `${browser} on ${os}`;
-}
-
 /** Records a staff sign-in. Failing to record never blocks the sign-in itself. */
 async function recordStaffLogin(profile: UserProfile, method: LoginActivity['method']) {
   const entry: Omit<LoginActivity, 'id'> = {
@@ -272,7 +296,7 @@ export interface NewStaffAccount {
  * secure link to choose their own password. No one, the owner included, ever sees or sets it.
  * The database rules allow only an active owner to write an admin profile.
  */
-export async function createStaffAccount(input: NewStaffAccount, ownerUid: string): Promise<UserProfile> {
+export async function createStaffAccount(input: NewStaffAccount, owner: Actor): Promise<UserProfile> {
   const email = input.email.trim().toLowerCase();
   if (!isLikelyEmail(email)) throw new AuthFlowError('Enter a valid email address for the admin.');
   const username = input.username?.trim().toLowerCase() || '';
@@ -303,10 +327,16 @@ export async function createStaffAccount(input: NewStaffAccount, ownerUid: strin
     staffRole: input.staffRole,
     createdAt,
     updatedAt: createdAt,
-    createdBy: ownerUid,
+    createdBy: owner.uid,
     ...(username ? { username } : {}),
   };
-  await setDoc(doc(db, 'users', newUid), profile);
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'users', newUid), profile);
+  recordActivity(batch, owner, {
+    action: 'staff_added', area: 'staff', staffId: newUid, staffName: profile.name, summary: `Created a staff account for ${profile.name}`,
+    after: `${staffRoleLabel(profile)}: ${input.permissions.join(', ')}`,
+  });
+  await batch.commit();
   if (username) {
     await setDoc(doc(db, 'loginAliases', usernameAliasKey(username)), { uid: newUid, authEmail: email, type: 'username' });
   }
@@ -326,11 +356,15 @@ export async function sendStaffPasswordLink(email: string): Promise<void> {
  * Owner only: revokes a staff member's access for good (for someone who has left). Deletes their staff
  * profile and username login, so their sign-in no longer opens anything. Orders and logs they touched stay.
  */
-export async function removeStaffAccess(staff: Pick<UserProfile, 'id' | 'username' | 'role'>): Promise<void> {
+export async function removeStaffAccess(staff: Pick<UserProfile, 'id' | 'username' | 'role' | 'name' | 'delegation'>, owner: Actor): Promise<void> {
   if (staff.role !== 'admin') throw new AuthFlowError('Only admin accounts can be removed.');
   const batch = writeBatch(db);
   batch.delete(doc(db, 'users', staff.id));
   if (staff.username) batch.delete(doc(db, 'loginAliases', usernameAliasKey(staff.username)));
+  if (staff.delegation) batch.update(doc(db, 'delegations', staff.delegation.id), { status: 'revoked', endedAt: serverTimestamp(), endedBy: owner.uid, endedByName: owner.name });
+  recordActivity(batch, owner, {
+    action: 'staff_removed', area: 'staff', staffId: staff.id, staffName: staff.name, summary: `Removed the staff account of ${staff.name}`,
+  });
   await batch.commit();
 }
 
@@ -351,6 +385,6 @@ export const isStaffRole = (role?: UserRole | null) => role === 'admin' || role 
 
 /** Signs out, after taking this device off the person's alerts so the next person here never sees them. */
 export const signOutEverywhere = async () => {
-  await Promise.all([releaseDevice(), leaveDesk()]);
+  await Promise.all([releaseDevice(), leaveDesk(), closeSession()]);
   await signOut(auth);
 };

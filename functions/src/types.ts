@@ -99,6 +99,8 @@ export interface UserProfile {
   email: string;
   phone: string;
   permissions?: AdminPermission[];
+  /** Temporary Acting Admin access (see src/utils/delegation.ts in the web app). */
+  delegation?: { permissions: string[]; startsAt: number; endsAt: number };
   /** Customer's choice about promotional email. Order, payment and security email ignore it. */
   marketingEmails?: boolean;
 }

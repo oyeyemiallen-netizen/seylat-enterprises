@@ -5,7 +5,10 @@
  */
 import { Order } from './types';
 
-export type StaffArea = 'orders' | 'payments' | 'support';
+export type StaffArea = 'orders' | 'payments' | 'support' | 'staff';
+
+/** What the owner is told about staff. The web app saves these with the change itself; they are only sent here. */
+export interface OwnerAlertRecord { id: string; kind: string; customerName: string; text: string }
 
 export interface StaffAlertRecord {
   id: string;
@@ -29,6 +32,17 @@ export function planStaffAlerts(before: Order | null, after: Order): { area: Sta
   }
   return plan;
 }
+
+const OWNER_TITLES: Record<string, string> = {
+  delegation_started: 'Acting Admin appointed', delegation_expired: 'Acting Admin access expired', delegation_revoked: 'Acting Admin access ended',
+  signed_in: 'Acting Admin signed in', new_device: 'New device', two_devices: 'Account opened on two devices', failed_sign_ins: 'Wrong passwords',
+  payment_confirmed: 'Payment confirmed by Acting Admin', price_changed: 'Price changed by Acting Admin', stock_changed: 'Large stock change by Acting Admin',
+};
+const NAMES_PERSON = ['payment_confirmed', 'price_changed', 'stock_changed'];
+
+export const ownerAlertText = (a: OwnerAlertRecord): { title: string; body: string } => ({
+  title: OWNER_TITLES[a.kind] ?? 'Staff activity', body: `${NAMES_PERSON.includes(a.kind) ? `${a.customerName}: ` : ''}${a.text}.`,
+});
 
 /** The same words as staffAlertText() in the web app. */
 export function staffAlertText(a: StaffAlertRecord): { title: string; body: string } {

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bell, CheckCheck, CheckCircle2, ChevronRight, CircleAlert, Loader2, LucideIcon, MessageCircle, MessageCirclePlus, Settings, ShoppingBag, Wallet, XCircle } from 'lucide-react';
+import { Bell, Boxes, LogIn, ShieldAlert, Tag, UserCheck, UserX, CheckCheck, CheckCircle2, ChevronRight, CircleAlert, Loader2, LucideIcon, MessageCircle, MessageCirclePlus, Settings, ShoppingBag, Wallet, XCircle } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { StaffAlertItem } from '../../../context/useStaffAlerts';
 import { StaffAlertKind } from '../../../types';
@@ -14,11 +14,21 @@ const LOOK: Record<StaffAlertKind, [LucideIcon, string]> = {
   complaint: [CircleAlert, 'bg-rose-100 text-rose-700'],
   enquiry: [MessageCirclePlus, 'bg-emerald-100 text-emerald-800'],
   message: [MessageCircle, 'bg-slate-100 text-slate-700'],
+  delegation_started: [UserCheck, 'bg-emerald-100 text-emerald-800'],
+  delegation_expired: [UserX, 'bg-slate-100 text-slate-700'],
+  delegation_revoked: [UserX, 'bg-slate-100 text-slate-700'],
+  signed_in: [LogIn, 'bg-emerald-100 text-emerald-800'],
+  new_device: [ShieldAlert, 'bg-amber-100 text-amber-900'],
+  two_devices: [ShieldAlert, 'bg-amber-100 text-amber-900'],
+  failed_sign_ins: [ShieldAlert, 'bg-rose-100 text-rose-700'],
+  payment_confirmed: [Wallet, 'bg-emerald-100 text-emerald-800'],
+  price_changed: [Tag, 'bg-amber-100 text-amber-900'],
+  stock_changed: [Boxes, 'bg-amber-100 text-amber-900'],
 };
 
 /** Every alert this staff member may see, newest first, with their own read marks and alert settings. */
 export const AlertsSection: React.FC<{ onOpen: (a: StaffAlertItem) => void }> = ({ onOpen }) => {
-  const { staffAlerts: alerts } = useApp();
+  const { staffAlerts: alerts, isOwner } = useApp();
   const [settings, setSettings] = useState(false);
   const [show, setShow] = useState<'all' | 'unread'>('all');
   const unread = alerts.items.filter(a => !a.read && !a.done);
@@ -28,7 +38,7 @@ export const AlertsSection: React.FC<{ onOpen: (a: StaffAlertItem) => void }> = 
     <div className="max-w-3xl">
       <SectionHeader
         title="Alerts"
-        subtitle="New orders, payments and customer messages, as they happen."
+        subtitle={isOwner ? 'New orders, payments, customer messages and staff activity, as they happen.' : 'New orders, payments and customer messages, as they happen.'}
         actions={<>
           {unread.length > 0 && <Btn small onClick={alerts.markAllRead}><CheckCheck className="w-4 h-4" /> Mark all as read</Btn>}
           <Btn small tone={settings ? 'primary' : 'secondary'} aria-expanded={settings} onClick={() => setSettings(s => !s)}><Settings className="w-4 h-4" /> Sound & alert settings</Btn>
@@ -37,7 +47,7 @@ export const AlertsSection: React.FC<{ onOpen: (a: StaffAlertItem) => void }> = 
       {settings && <div className="mb-5"><AlertSettings /></div>}
 
       {alerts.areas.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200"><EmptyState icon={Bell} title="No alerts for your account" text="Alerts go to staff who handle orders, payments or customer messages. The owner can give you one of these in User & Access Management." /></div>
+        <div className="bg-white rounded-2xl border border-slate-200"><EmptyState icon={Bell} title="No alerts for your account" text="Alerts go to staff who handle orders, payments or customer messages. The owner can give you one of these in Staff Management." /></div>
       ) : (
         <>
           <div role="tablist" aria-label="Alerts" className="flex gap-1 mb-3">

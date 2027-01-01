@@ -7,6 +7,7 @@ import { Conversation, Order, Product, SupportMessage, SupportOrderRef, SupportP
 import { PLACEHOLDER_IMAGE } from './productImages';
 import { alertStaff, messageAlert } from './staffAlerts';
 import { notifyReply } from './inbox';
+import { Actor, recordActivity } from './activity';
 import { ms } from './time';
 
 /**
@@ -163,6 +164,8 @@ export async function sendAsCustomer(customer: UserProfile, conversationId: stri
   alertStaff(messageAlert({ messageId: out.messageId, conversationId, customerName: customer.name, text, first: false }));
 }
 
+type Talk = Pick<Conversation, 'id' | 'customerId' | 'customerName'>;
+
 /** What customers see of a staff member. */
 export const firstName = (name: string) => name.trim().split(' ')[0].slice(0, 60);
 
@@ -171,34 +174,44 @@ const assignment = (to: { id: string; name: string } | null, by: string) => ({
 });
 
 /** Gives a conversation to a staff member, or back to everyone. The database accepts only active customer care staff. */
-export const assignConversation = (conversationId: string, to: { id: string; name: string } | null, by: string) =>
-  updateDoc(conversationRef(conversationId), assignment(to, by));
+export async function assignConversation(c: Talk, to: { id: string; name: string } | null, actor: Actor): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(conversationRef(c.id), assignment(to, actor.uid));
+  recordActivity(batch, actor, {
+    action: 'conversation_assigned', area: 'messages', customerName: c.customerName,
+    summary: to ? `Gave the conversation with ${c.customerName} to ${to.name}` : `Opened the conversation with ${c.customerName} to everyone in customer care`,
+  });
+  await batch.commit();
+}
 
 /**
  * Customer care replies. The customer sees the first name only. With `claim`, a conversation nobody has yet
  * becomes this person's; if a colleague took it a moment earlier, the reply is still sent and stays theirs.
  */
-export async function sendAsStaff(staff: UserProfile, conversation: Pick<Conversation, 'id' | 'customerId'>, out: Outgoing, claim = false): Promise<void> {
+export async function sendAsStaff(actor: Actor, conversation: Talk, out: Outgoing, claim = false): Promise<void> {
   const conversationId = conversation.id;
   try {
-    await replyAsStaff(staff, conversationId, out, claim);
+    await replyAsStaff(actor, conversation, out, claim);
   } catch (err) {
     if (!claim || (err as { code?: string })?.code !== 'permission-denied') throw err;
-    await replyAsStaff(staff, conversationId, out, false);
+    await replyAsStaff(actor, conversation, out, false);
   }
   notifyReply(conversation.customerId, conversationId, out.messageId, out.text.trim());
 }
 
-async function replyAsStaff(staff: UserProfile, conversationId: string, out: Outgoing, claim: boolean): Promise<void> {
+async function replyAsStaff(actor: Actor, c: Talk, out: Outgoing, claim: boolean): Promise<void> {
+  const conversationId = c.id;
   const text = out.text.trim();
   await commitOnce(() => {
     const batch = writeBatch(db);
     batch.update(conversationRef(conversationId), {
       ...summary(out.messageId, 'staff', text), lastStaffAt: serverTimestamp(), status: 'open',
       customerUnread: increment(1), staffUnread: 0, staffReadAt: serverTimestamp(), staffDeliveredAt: serverTimestamp(),
-      ...(claim ? assignment(staff, staff.id) : {}),
+      ...(claim ? assignment({ id: actor.uid, name: actor.name }, actor.uid) : {}),
     });
-    batch.set(messageRef(conversationId, out.messageId), messageData({ ...out, text }, 'staff', staff.id, firstName(staff.name)));
+    batch.set(messageRef(conversationId, out.messageId), messageData({ ...out, text }, 'staff', actor.uid, firstName(actor.name)));
+    // The words stay in the conversation, which only customer care can open.
+    recordActivity(batch, actor, { action: 'message_replied', area: 'messages', customerName: c.customerName, summary: `Replied to ${c.customerName} in customer messages` });
     return batch.commit();
   }, conversationId, out.messageId);
 }
@@ -211,5 +224,13 @@ export const markDelivered = (conversationId: string, side: SupportSide) =>
 export const markRead = (conversationId: string, side: SupportSide) =>
   updateDoc(conversationRef(conversationId), { [`${side}Unread`]: 0, [`${side}ReadAt`]: serverTimestamp(), [`${side}DeliveredAt`]: serverTimestamp() });
 
-export const setConversationStatus = (conversationId: string, status: Conversation['status'], staffId: string) =>
-  updateDoc(conversationRef(conversationId), { status, statusAt: serverTimestamp(), statusBy: staffId });
+export async function setConversationStatus(c: Talk, status: Conversation['status'], actor: Actor): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(conversationRef(c.id), { status, statusAt: serverTimestamp(), statusBy: actor.uid });
+  recordActivity(batch, actor, {
+    action: 'conversation_status', area: 'messages', customerName: c.customerName,
+    summary: `${status === 'resolved' ? 'Resolved' : 'Reopened'} the conversation with ${c.customerName}`,
+    before: status === 'resolved' ? 'Open' : 'Resolved', after: status === 'resolved' ? 'Resolved' : 'Open',
+  });
+  await batch.commit();
+}

@@ -29,12 +29,11 @@ import { formatUnits, itemCount, itemLabel, lineValue, portionOf, quantityLabel 
 import { BANK_TRANSFER_CHARGE_LABEL } from '../../../utils/transferCharge';
 import { discountEditable, orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../../utils/discounts';
 import { checkOrder } from '../../../utils/orderCheck';
+import { performedBy } from '../../../utils/delegation';
 import { OrderEditor } from './OrderEditor';
 import { useOrderEdits } from './useAdminData';
 import { OrderEditRecord, OrderSnapshot } from '../../../types';
 
-/** Editing order contents and creating orders changes money and stock: owner and managers (orders + discounts). */
-export const canEditOrders = (can: (a: 'orders' | 'discounts') => boolean) => can('orders') && can('discounts');
 export const orderEditable = (o: Order) => o.status !== 'cancelled' && o.paymentStatus !== 'refunded';
 
 export type OrderView = 'pending' | 'active' | 'delivered' | 'cancelled' | 'all';
@@ -59,7 +58,7 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
   openOrderId,
   setOpenOrderId,
 }) => {
-  const { orders, storeProfile, can, ordersLoaded, stats } = useApp();
+  const { orders, storeProfile, may, ordersLoaded, stats } = useApp();
   const sym = storeProfile.currencySymbol;
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderStatus | 'any'>('any');
@@ -93,7 +92,7 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
         subtitle={subtitle}
         actions={
           <div className="flex flex-wrap gap-2">
-            {canEditOrders(can) && <Btn small tone="primary" onClick={() => setCreating(true)}><Plus className="w-3.5 h-3.5" /> Create New Order</Btn>}
+            {may('orders.edit') && <Btn small tone="primary" onClick={() => setCreating(true)}><Plus className="w-3.5 h-3.5" /> Create New Order</Btn>}
             <Btn small onClick={exportCsv} disabled={!list.length}><Download className="w-3.5 h-3.5" /> Export CSV</Btn>
           </div>
         }
@@ -151,22 +150,27 @@ export const OrdersSection: React.FC<{ view: OrderView; openOrderId: string | nu
         )}
       </Card>
 
-      {openOrder && <OrderDetail order={openOrder} canManage={can('orders')} onClose={() => setOpenOrderId(null)} />}
+      {openOrder && <OrderDetail order={openOrder} onClose={() => setOpenOrderId(null)} />}
       {creating && <OrderEditor mode="create" onClose={() => setCreating(false)} onCreated={id => setOpenOrderId(id)} />}
     </div>
   );
 };
 
 /** One order with every action staff can take on it. */
-export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: () => void }> = ({ order, canManage, onClose }) => {
-  const { storeProfile, actor, runAction, allProducts, mergedProducts, can } = useApp();
+export const OrderDetail: React.FC<{ order: Order; onClose: () => void }> = ({ order, onClose }) => {
+  const { storeProfile, actor, runAction, allProducts, mergedProducts, can, may } = useApp();
+  // Each step is allowed on its own, through normal permissions or temporary Acting Admin access.
+  const canAccept = may('orders.accept');
+  const canCancel = may('orders.cancel');
+  const canAssign = may('orders.assign');
+  const canMoveTo = (s: OrderStatus) => may(s === 'delivered' ? 'delivery.confirm' : s === 'out_for_delivery' ? 'delivery.progress' : 'orders.status');
   const sym = storeProfile.currencySymbol;
   const [busy, setBusy] = useState<string | null>(null);
   const [discounting, setDiscounting] = useState(false);
   const [editingOrder, setEditingOrder] = useState(false);
-  const canEdit = canEditOrders(can) && orderEditable(order);
-  const edits = useOrderEdits(canManage || can('payments') || can('discounts'), order.id);
-  const canDiscount = can('discounts') && discountEditable(order);
+  const canEdit = may('orders.edit') && orderEditable(order);
+  const edits = useOrderEdits(may('orders.view'), order.id);
+  const canDiscount = may('products.discount') && discountEditable(order);
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState('');
   const [answer, setAnswer] = useState('');
@@ -231,7 +235,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
           <div className="p-3 rounded-2xl bg-rose-50 border border-rose-300 text-xs text-rose-950 space-y-2">
             <p className="font-bold flex items-center gap-1.5"><AlertTriangle className="w-4 h-4 shrink-0" /> {order.customerName} asks to cancel this order</p>
             <p>“{order.cancelRequest!.reason}” · {formatDateTime(order.cancelRequest!.at)}</p>
-            {canManage && !cancelling && (
+            {canCancel && !cancelling && (
               <>
                 <input value={answer} onChange={e => setAnswer(e.target.value)} maxLength={300} placeholder="Message to the customer if you keep the order (optional)" aria-label="Message to the customer if you keep the order" className="w-full p-2.5 text-sm border border-rose-200 rounded-xl bg-white" />
                 <div className="flex flex-wrap gap-2">
@@ -248,7 +252,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
         <PaymentConfirmedLabel order={order} />
         <ConfirmPaymentButton order={order} />
 
-        {canManage && feeEditable && (
+        {canAccept && feeEditable && (
           <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">
             <p className="text-xs font-bold text-amber-900 flex items-center gap-1.5"><Truck className="w-4 h-4" /> {order.status === 'awaiting_transport_fee' ? 'Review the address and enter the transportation cost' : 'Correct the transportation cost (no payment received yet)'}</p>
             {shortages.length > 0 && (
@@ -285,31 +289,31 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
               <Btn tone="primary" disabled={busy !== null || !feeValid || shortages.length > 0 || check.invalid.length > 0 || !agreed} onClick={() => run('fee', () => ops.setTransportFee(order.id, feeValue, actor!, check.review), order.status === 'awaiting_transport_fee' ? `Invoice issued for ${order.orderNumber}; the customer can now pay` : 'Transportation cost updated; the invoice shows the new total')}>
                 {busy === 'fee' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />} {order.status === 'awaiting_transport_fee' ? 'Save & send invoice' : 'Update invoice'}
               </Btn>
-              {order.status === 'awaiting_transport_fee' && (
+              {canCancel && order.status === 'awaiting_transport_fee' && (
                 <Btn tone="secondary" disabled={busy !== null} onClick={() => setCancelling(true)}><X className="w-4 h-4" /> Reject order</Btn>
               )}
             </div>
           </div>
         )}
 
-        {canManage && PRE_PAYMENT.includes(order.status) && order.status !== 'awaiting_transport_fee' && (
+        {(canCancel || canMoveTo('processing')) && PRE_PAYMENT.includes(order.status) && order.status !== 'awaiting_transport_fee' && (
           <p className="text-xs p-3 rounded-2xl bg-sky-50 border border-sky-200 text-sky-950">
             Processing and delivery start after the payment is confirmed (CONFIRM PAYMENT above, by staff allowed to confirm payments).
-            <button className="ml-2 underline font-semibold" onClick={() => setCancelling(true)}>Cancel order</button>
+            {canCancel && <button className="ml-2 underline font-semibold" onClick={() => setCancelling(true)}>Cancel order</button>}
           </p>
         )}
 
-        {canManage && next && (
+        {next && (canCancel || FULFILMENT_FLOW.slice(idx + 1).some(canMoveTo)) && (
           <div className="flex flex-wrap gap-2">
-            <Btn tone="primary" disabled={busy !== null} onClick={() => run('advance', () => ops.advanceOrder(order, next, actor!), `Order moved to ${ORDER_STATUS_LABELS[next]}`)}>
+            {canMoveTo(next) && <Btn tone="primary" disabled={busy !== null} onClick={() => run('advance', () => ops.advanceOrder(order, next, actor!), `Order moved to ${ORDER_STATUS_LABELS[next]}`)}>
               {busy === 'advance' ? <Loader2 className="w-4 h-4 animate-spin" /> : <ChevronRight className="w-4 h-4" />} Mark as {ORDER_STATUS_LABELS[next]}
-            </Btn>
-            {next !== 'delivered' && FULFILMENT_FLOW.slice(idx + 2).map(s => (
+            </Btn>}
+            {next !== 'delivered' && FULFILMENT_FLOW.slice(idx + 2).filter(canMoveTo).map(s => (
               <Btn key={s} small tone="ghost" disabled={busy !== null} onClick={() => run('advance', () => ops.advanceOrder(order, s, actor!), `Order moved to ${ORDER_STATUS_LABELS[s]}`)}>
                 Skip to {ORDER_STATUS_LABELS[s]}
               </Btn>
             ))}
-            <Btn tone="ghost" disabled={busy !== null} onClick={() => setCancelling(true)}>Cancel order</Btn>
+            {canCancel && <Btn tone="ghost" disabled={busy !== null} onClick={() => setCancelling(true)}>Cancel order</Btn>}
           </div>
         )}
 
@@ -365,7 +369,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
           </div>
         </div>
 
-        {canManage && order.status !== 'cancelled' && order.status !== 'delivered' && order.paymentStatus === 'paid' && (
+        {canAssign && order.status !== 'cancelled' && order.status !== 'delivered' && order.paymentStatus === 'paid' && (
           <div className="p-3 rounded-2xl border border-slate-200 text-xs space-y-2">
             <p className="font-bold text-slate-900 flex items-center gap-1.5"><Bike className="w-3.5 h-3.5 text-emerald-700" /> Courier {order.courier?.name ? `· ${order.courier.name}` : '(not assigned)'}</p>
             <div className="grid sm:grid-cols-3 gap-2">
@@ -373,12 +377,12 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
               <input value={courierPhone} onChange={e => setCourierPhone(e.target.value)} placeholder="Rider phone" type="tel" className="p-2.5 border border-slate-200 rounded-xl" aria-label="Rider phone" />
               <input value={courierVehicle} onChange={e => setCourierVehicle(e.target.value)} placeholder="Bike / plate (optional)" className="p-2.5 border border-slate-200 rounded-xl" aria-label="Vehicle" />
             </div>
-            <Btn small tone="primary" disabled={busy !== null || courierName.trim().length < 2} onClick={() => run('courier', () => ops.assignCourier(order.id, { name: courierName, phone: courierPhone, vehicle: courierVehicle }, actor!), 'Courier assigned; the customer can see it now')}>
+            <Btn small tone="primary" disabled={busy !== null || courierName.trim().length < 2} onClick={() => run('courier', () => ops.assignCourier(order, { name: courierName, phone: courierPhone, vehicle: courierVehicle }, actor!), 'Courier assigned; the customer can see it now')}>
               {order.courier?.name ? 'Update courier' : 'Assign courier'}
             </Btn>
           </div>
         )}
-        {(!canManage || order.status === 'delivered') && order.courier?.name && (
+        {(!canAssign || order.status === 'delivered') && order.courier?.name && (
           <p className="text-xs text-slate-600 flex items-center gap-1.5"><Bike className="w-3.5 h-3.5" /> {order.courier.name} <Phone className="w-3 h-3 ml-2" /> {order.courier.phone}</p>
         )}
 
@@ -452,7 +456,7 @@ export const OrderDetail: React.FC<{ order: Order; canManage: boolean; onClose: 
               <li key={k} className="flex flex-wrap gap-x-2">
                 <span className="font-semibold w-32">{ORDER_STATUS_LABELS[h.status] ?? h.status}</span>
                 <span className="text-slate-500">{formatDateTime(h.at)}</span>
-                {h.byName && <span className="text-slate-500">by {h.byName}</span>}
+                {h.byName && <span className="text-slate-500">by {performedBy(h.byName, h.byRole)}</span>}
                 {h.note && <span className="text-slate-400 italic">· {h.note}</span>}
               </li>
             ))}
@@ -478,7 +482,7 @@ const OrderChangeHistory: React.FC<{ edits: OrderEditRecord[]; sym: string }> = 
     <ol className="space-y-2">
       {[...edits].reverse().map(e => (
         <li key={e.id} className="p-2.5 rounded-xl border border-slate-200 text-[11px] space-y-1">
-          <p className="font-semibold text-slate-900">{e.kind === 'created' ? 'Order created' : 'Order edited'} by {e.byName} · {formatDateTime(e.at)}</p>
+          <p className="font-semibold text-slate-900">{e.kind === 'created' ? 'Order created' : 'Order edited'} by {performedBy(e.byName, e.byRole)} · {formatDateTime(e.at)}</p>
           {e.reason && <p className="text-slate-600">Reason: {e.reason}</p>}
           {e.before ? <SnapshotDiff before={e.before} after={e.after} sym={sym} /> : <p className="text-slate-600">{e.after.items.map(i => `${snapLabel(i)} @ ${formatMoney(i.price, sym)}`).join(', ')} · total {formatMoney(e.after.total, sym)}</p>}
           {e.stockChanges.length > 0 && <p className="text-slate-500">Stock: {e.stockChanges.map(s => `${s.productName} ${s.delta > 0 ? '+' : ''}${formatUnits(s.delta)}`).join(', ')}</p>}

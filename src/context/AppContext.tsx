@@ -17,15 +17,18 @@ import {
   SupportProductRef,
   Portion,
   AlertPrefs,
+  ActiveDelegation,
+  DelegatedPermission,
 } from '../types';
 import { INITIAL_STORE_PROFILE } from '../data/initialData';
 import { DEFAULT_CATEGORIES, UNCATEGORIZED_LABEL } from '../data/categories';
 import { db, auth, describeFirebaseError } from '../services/firebase';
-import { collection, onSnapshot, doc, updateDoc, setDoc, query, where } from 'firebase/firestore';
+import { collection, onSnapshot, doc, updateDoc, query, where, writeBatch } from 'firebase/firestore';
 import { onAuthStateChanged, User as FirebaseUser } from 'firebase/auth';
 import * as authService from '../services/auth';
 import * as ops from '../services/operations';
 import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrder, nowIso, toTime, UNDELIVERED_STATUSES } from '../utils/format';
+import { actingPermissions, coveredBy, positionOf } from '../utils/delegation';
 import { cannotDivideText, itemCount, lineValue, minUnits, mostUnits, portionForUnits, quantityLabel, unitsLabel, unitsOf, withUnits } from '../utils/purchaseOptions';
 import { StatsLock, useStatsLock } from './useStatsLock';
 import { SupportDesk, useSupportDesk } from './useSupportDesk';
@@ -35,6 +38,10 @@ import { StaffAlerts, useStaffAlerts } from './useStaffAlerts';
 import { DEFAULT_PREFS, saveAlertPrefs, watchAlertPrefs } from '../services/alertPrefs';
 import { setNoticeFailureHandler } from '../services/inbox';
 import { resumeAlerts } from '../services/push';
+import { recordActivity } from '../services/activity';
+import { serverNow } from '../services/time';
+import { StaffSessionState, useStaffSession } from './useStaffSession';
+import { StaffOffice, useStaffOffice } from './useStaffOffice';
 
 interface Toast {
   id: string;
@@ -72,6 +79,17 @@ interface AppContextType {
   staffUser: UserProfile | null;
   isOwner: boolean;
   can: (area: AdminPermission) => boolean;
+  /** One single thing this person may do now, through their normal permissions or temporary Acting Admin access. */
+  may: (item: DelegatedPermission) => boolean;
+  /** Temporary Acting Admin access that is in force now, or null. */
+  acting: ActiveDelegation | null;
+  /** The database's time, moved on every half minute while temporary access is around. */
+  now: number;
+  session: StaffSessionState;
+  /** The owner's view of the staff: accounts, appointments, sessions and wrong passwords. */
+  office: StaffOffice;
+  /** Makes the signed-in person prove who they are again. Locks Sales Statistics. */
+  confirmIdentity: (password: string) => Promise<void>;
   /** The Sales Statistics password lock. Delivered orders are not in `orders` for staff while it is locked. */
   stats: StatsLock;
   /** Customer care messages for this person: their own as a customer, all open ones as customer care staff. */
@@ -191,13 +209,15 @@ interface AppContextType {
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
-/** Automatic sign-out: staff after 30 idle minutes or 12 hours in total, customers after 30 idle days. */
+/** Automatic sign-out: staff after the idle time the owner chose (30 minutes) or 12 hours in total, customers after 30 idle days. */
 const SESSION = {
-  staffIdleMs: 30 * 60_000,
   staffMaxMs: 12 * 60 * 60_000,
   customerIdleMs: 30 * 24 * 60 * 60_000,
   activityKey: 'seylat_last_activity',
 };
+
+/** Paid orders on their way to a customer. */
+const DELIVERY_STATUSES: Order['status'][] = ['payment_confirmed', 'processing', 'ready', 'out_for_delivery'];
 
 const STORAGE_KEYS = {
   CART: 'seylat_cart_v2',
@@ -316,14 +336,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (area: AdminPermission) => isOwner || (profile?.role === 'admin' && (profile.permissions ?? []).includes(area)),
     [isOwner, profile]
   );
-  const actor = useMemo(() => (profile ? { uid: profile.id, name: profile.name } : null), [profile]);
+  // Temporary access starts and stops by the database's clock.
+  const [now, setNow] = useState(serverNow);
+  const delegation = profile?.role === 'admin' ? profile.delegation : undefined;
+  const watchClock = Boolean(delegation) || isOwner;
+  useEffect(() => {
+    setNow(serverNow());
+    if (!watchClock) return;
+    const timer = window.setInterval(() => setNow(serverNow()), 30_000);
+    const next = [delegation?.startsAt, delegation?.endsAt].filter((t): t is number => Boolean(t) && t! > serverNow()).map(t => t - serverNow()).filter(t => t < 24 * 60 * 60_000);
+    const exact = next.map(t => window.setTimeout(() => setNow(serverNow()), t + 50));
+    return () => { window.clearInterval(timer); exact.forEach(t => window.clearTimeout(t)); };
+  }, [watchClock, delegation]);
+  const acting = delegation && actingPermissions(profile, now).length ? delegation : null;
+  const may = useCallback(
+    (item: DelegatedPermission) => isOwner || (profile?.role === 'admin' && (coveredBy(item, profile.permissions ?? []) || Boolean(acting?.permissions.includes(item)))),
+    [isOwner, profile, acting]
+  );
+  const position = profile ? positionOf(profile, now) : null;
+  const actor = useMemo<ops.Actor | null>(
+    () => (profile && position ? { uid: profile.id, name: profile.name, role: position, ...(acting ? { delegationId: acting.id } : {}) } : null),
+    [profile, position, acting]
+  );
 
   const notifyLocked = useCallback((message: string) => showToast(message, 'info'), [showToast]);
-  const stats = useStatsLock(isStaff ? actor : null, isStaff && (can('payments') || can('reports')), notifyLocked);
+  const stats = useStatsLock(isStaff ? actor : null, isStaff && (may('finance.sales') || may('finance.records')), notifyLocked);
 
-  const support = useSupport(profile?.id, currentUser ? 'customer' : staffUser && can('support') ? 'staff' : null, showToast);
+  const signOutBecause = useCallback((why: string) => {
+    authService.signOutEverywhere().then(() => showToast(why, 'alert'));
+  }, [showToast]);
+  const session = useStaffSession(firebaseUser, staffUser, actor, now, signOutBecause);
+  const office = useStaffOffice(isOwner ? profile : null, actor, now);
+  // Somebody just appointed starts at once, not at the next tick of the clock.
+  const appointments = office.staff.map(s => s.delegation?.id ?? '').join(' ');
+  useEffect(() => setNow(serverNow()), [appointments]);
+  const confirmIdentity = async (password: string) => {
+    await authService.confirmIdentity(password);
+    // The statistics permit belongs to the sign-in before this one.
+    if (stats.unlocked) await stats.lock();
+  };
 
-  const supportDesk = useSupportDesk(staffUser && can('support') ? staffUser : null);
+  const support = useSupport(profile?.id, currentUser ? 'customer' : staffUser && may('customers.reply') ? 'staff' : null, showToast);
+
+  const supportDesk = useSupportDesk(staffUser && may('customers.reply') ? staffUser : null);
 
   const inbox = useInbox(currentUser, support.conversations, showToast);
 
@@ -406,8 +461,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const ok = await runAction(async () => {
       const ref = doc(db, 'store', 'config');
       const payload = { ...updates, updatedAt: nowIso() };
-      if (isOwner) await setDoc(ref, { ...storeProfile, ...payload }, { merge: true });
-      else await updateDoc(ref, payload);
+      const batch = writeBatch(db);
+      if (isOwner) batch.set(ref, { ...storeProfile, ...payload }, { merge: true });
+      else batch.update(ref, payload);
+      const changed = (Object.keys(updates) as (keyof StoreProfile)[]).filter(k => JSON.stringify(updates[k]) !== JSON.stringify(storeProfile[k]));
+      if (actor) {
+        const words = (s: Partial<StoreProfile>) => changed.map(k => `${k}: ${typeof s[k] === 'object' ? 'changed' : String(s[k] ?? 'none').slice(0, 80)}`).join('; ');
+        recordActivity(batch, actor, { action: 'settings_changed', area: 'settings', summary: 'Changed the store settings', before: words(storeProfile), after: words(updates) });
+      }
+      await batch.commit();
       return true;
     }, 'Store settings saved');
     return Boolean(ok);
@@ -585,12 +647,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const staffSeesAllOrders = isStaff && (can('orders') || can('payments') || can('discounts') || can('reports') || can('customers'));
+  const staffSeesAllOrders = isStaff && (may('orders.view') || may('payments.view') || may('customers.orders'));
+  // An Acting Admin given only deliveries sees paid orders on their way to a customer, nothing else.
+  const staffSeesDeliveries = isStaff && !staffSeesAllOrders && may('delivery.view');
+  const staffSeesDelivered = isStaff && (may('finance.sales') || can('orders') || can('payments') || can('discounts') || can('customers'));
   const profileId = profile?.id;
 
   useEffect(() => {
     setDeliveredOrders([]);
-    if (!staffSeesAllOrders || !stats.unlocked) return;
+    if (!staffSeesDelivered || !stats.unlocked) return;
     return onSnapshot(
       query(collection(db, 'orders'), where('status', '==', 'delivered')),
       snap => setDeliveredOrders(snap.docs.map(d => normalizeOrder(d.data(), d.id))),
@@ -601,7 +666,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [profileId, staffSeesAllOrders, stats.unlocked]);
+  }, [profileId, staffSeesDelivered, stats.unlocked]);
 
   const orders = useMemo(() => {
     if (!deliveredOrders.length) return baseOrders;
@@ -610,7 +675,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [...deliveredOrders, ...baseOrders.filter(o => !delivered.has(o.id))].sort((a, b) => toTime(b.createdAt) - toTime(a.createdAt));
   }, [baseOrders, deliveredOrders]);
 
-  const alertAreas = (['orders', 'payments', 'support'] as const).filter(a => isStaff && can(a)).join(',');
+  const alertAreas = !isStaff ? '' : [
+    can('orders') || acting?.permissions.includes('orders.view') ? 'orders' : '',
+    can('payments') || acting?.permissions.includes('payments.view') ? 'payments' : '',
+    may('customers.reply') ? 'support' : '',
+    isOwner ? 'staff' : '',
+  ].filter(Boolean).join(',');
   const staffAlerts = useStaffAlerts(staffUser?.id, alertAreas, orders, ordersLoaded, support, showToast);
 
   // A customer's own account discount (only they and discount staff can read it).
@@ -636,15 +706,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setOrdersLoaded(true);
       return;
     }
-    const source = staffSeesAllOrders
-      ? query(collection(db, 'orders'), where('status', 'in', UNDELIVERED_STATUSES))
+    const source = staffSeesAllOrders || staffSeesDeliveries
+      ? query(collection(db, 'orders'), where('status', 'in', staffSeesAllOrders ? UNDELIVERED_STATUSES : DELIVERY_STATUSES))
       : query(collection(db, 'orders'), where('customerId', '==', profileId));
     return onSnapshot(
       source,
       snapshot => {
         const loaded = snapshot.docs.map(d => normalizeOrder(d.data(), d.id));
         loaded.sort((a, b) => toTime(b.createdAt) - toTime(a.createdAt));
-        if (!staffSeesAllOrders) {
+        if (!isStaff) {
           const seen = lastSeenOrders.current;
           if (seen) {
             for (const o of loaded) {
@@ -663,7 +733,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setOrdersLoaded(true);
       }
     );
-  }, [profileId, staffSeesAllOrders]);
+  }, [profileId, isStaff, staffSeesAllOrders, staffSeesDeliveries]);
 
   const activeOrder = orders.find(o => o.id === activeOrderId) ?? orders.find(o => o.status !== 'delivered' && o.status !== 'cancelled');
 
@@ -872,7 +942,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     if (!firebaseUser || !profile) return;
     const staff = authService.isStaffRole(profile.role);
-    const idleLimit = staff ? SESSION.staffIdleMs : SESSION.customerIdleMs;
+    const idleLimit = staff ? session.idleMinutes * 60_000 : SESSION.customerIdleMs;
     const signedInAt = toTime(firebaseUser.metadata.lastSignInTime ?? '') || Date.now();
     let lastWrite = 0;
 
@@ -889,7 +959,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const idle = now - lastActivity();
       const tooLong = staff && now - signedInAt > SESSION.staffMaxMs;
       if (idle > idleLimit || tooLong) {
-        const why = tooLong ? '12 hours' : staff ? '30 minutes without activity' : '30 days without activity';
+        const why = tooLong ? '12 hours' : staff ? `${session.idleMinutes} minutes without activity` : '30 days without activity';
         localStorage.removeItem(SESSION.activityKey);
         authService.signOutEverywhere().then(() => showToast(`For your security you were signed out after ${why}. Please sign in again.`, 'info'));
       }
@@ -907,7 +977,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       document.removeEventListener('visibilitychange', onVisible);
       window.clearInterval(timer);
     };
-  }, [firebaseUser, profile?.id, profile?.role, showToast]);
+  }, [firebaseUser, profile?.id, profile?.role, session.idleMinutes, showToast]);
 
   return (
     <AppContext.Provider
@@ -920,6 +990,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         staffUser,
         isOwner,
         can,
+        may,
+        acting,
+        now,
+        session,
+        office,
+        confirmIdentity,
         actor,
         stats,
         support,

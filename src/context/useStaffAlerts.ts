@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertArea, NewStaffAlert, Order, StaffAlert } from '../types';
 import { addMissingAlert, conversationAlert, markAllStaffRead, markStaffRead, orderNeeds, ReadState, watchStaffAlerts, watchStaffRead } from '../services/staffAlerts';
+import { ownAlerts } from '../services/activity';
 import { raiseAlert } from '../services/alerts';
 import { wantsAlert } from '../services/alertPrefs';
 import { staffAlertText } from '../utils/notices';
@@ -52,12 +53,12 @@ export function useStaffAlerts(
     const stops = areas.map(area => watchStaffAlerts(area, max, items => {
       const seen = known.current.byArea.get(area);
       if (seen && area !== 'support') { // chat messages are announced by useSupport, which knows which chat is open
-        for (const a of items.filter(i => !seen.ids.has(i.id) && i.at >= seen.newest)) {
+        for (const a of items.filter(i => !seen.ids.has(i.id) && i.at >= seen.newest && !ownAlerts.has(i.id))) {
           const { title, body } = staffAlertText(a);
           notify(`${title}: ${body}`, 'alert');
           void raiseAlert(uid, {
-            id: a.id, category: area, sound: area === 'payments' ? 'payment' : 'order',
-            device: { title, body, url: area === 'payments' ? '/admin?section=payment-notifications' : `/admin?order=${a.orderId}` },
+            id: a.id, category: area, sound: area === 'orders' ? 'order' : 'payment',
+            device: { title, body, url: area === 'payments' ? '/admin?section=payment-notifications' : area === 'staff' ? '/admin?section=access' : `/admin?order=${a.orderId}` },
           });
         }
       }
@@ -98,7 +99,7 @@ export function useStaffAlerts(
   const waiting = useRef(orders);
   waiting.current = orders;
   useEffect(() => {
-    if (!uid || !areas.some(a => a !== 'support')) return;
+    if (!uid || !areas.some(a => a === 'orders' || a === 'payments')) return;
     const timer = window.setInterval(() => {
       const late = waiting.current.filter(o => orderNeeds(o).some(n => areas.includes(n.area)
         && Date.now() - toTime(n.kind === 'new_order' ? o.createdAt : n.kind === 'cancel_request' ? o.cancelRequest?.at : o.paymentSubmission?.submittedAt) > REMIND_AFTER_MS)).length;
@@ -112,7 +113,7 @@ export function useStaffAlerts(
   const items = useMemo(() => {
     const open = new Set(needs.map(n => n.id));
     const unreadChats = new Set(support.conversations.filter(c => c.staffUnread > 0).map(c => c.id));
-    const isDone = (a: StaffAlert) => (a.area === 'support'
+    const isDone = (a: StaffAlert) => (a.area === 'staff' ? false : a.area === 'support'
       ? support.status === 'ready' && !unreadChats.has(a.conversationId ?? '')
       : ordersLoaded && !open.has(a.id));
     const read = new Set(state?.readIds ?? []);

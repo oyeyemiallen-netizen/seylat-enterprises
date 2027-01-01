@@ -3,6 +3,7 @@ import { BadgePercent, Check, Download, History, Loader2, Pencil, ShoppingBag, T
 import { useApp } from '../../../context/AppContext';
 import { CustomerDiscount, DiscountRecord, DiscountType, Order, UserProfile } from '../../../types';
 import { downloadCsv, formatDateTime, formatMoney, toTime } from '../../../utils/format';
+import { performedBy } from '../../../utils/delegation';
 import { describeDiscount, discountAmount, discountEditable, discountValueProblem } from '../../../utils/discounts';
 import * as ops from '../../../services/operations';
 import { useCustomerDiscounts, useCustomers, useDiscountRecords } from './useAdminData';
@@ -170,7 +171,7 @@ export const DiscountsSection: React.FC = () => {
                         <td className="p-2 text-right tabular-nums">{r.originalAmount != null ? formatMoney(r.originalAmount, sym) : '—'}</td>
                         <td className="p-2 text-right tabular-nums text-rose-700">{r.discountAmount != null ? `−${formatMoney(r.discountAmount, sym)}` : r.type ? describeDiscount(r.type, r.value ?? 0, sym) : '—'}</td>
                         <td className="p-2 text-right tabular-nums font-bold">{r.finalAmount != null ? formatMoney(r.finalAmount, sym) : '—'}</td>
-                        <td className="p-2">{r.approvedByName}</td>
+                        <td className="p-2">{performedBy(r.approvedByName, r.byRole)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -185,7 +186,7 @@ export const DiscountsSection: React.FC = () => {
                       <p className="tabular-nums">{formatMoney(r.originalAmount ?? 0, sym)} <span className="text-rose-700">−{formatMoney(r.discountAmount, sym)}</span> = <strong>{formatMoney(r.finalAmount ?? 0, sym)}</strong></p>
                     )}
                     <RecordDetail r={r} sym={sym} />
-                    <p className="text-slate-500">Approved by {r.approvedByName}</p>
+                    <p className="text-slate-500">Approved by {performedBy(r.approvedByName, r.byRole)}</p>
                   </div>
                 ))}
               </div>

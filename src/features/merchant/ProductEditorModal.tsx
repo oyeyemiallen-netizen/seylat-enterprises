@@ -103,7 +103,11 @@ const QUICK_STARTER_TEMPLATES: Array<{
 ];
 
 export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productToEdit, onClose }) => {
-  const { storeProfile, actor, runAction, allProducts, mergedProducts, categories } = useApp();
+  const { storeProfile, actor, runAction, allProducts, mergedProducts, categories, can, may } = useApp();
+  // Changing the price, the stock or what is on sale are separate permissions. A new product needs all of its details.
+  const canPrice = !productToEdit || may('products.price');
+  const canStock = !productToEdit || can('products') || may('stock.update');
+  const canShow = !productToEdit || may('products.available');
   const [saving, setSaving] = useState(false);
   const [active, setActive] = useState(productToEdit ? productToEdit.active !== false : true);
   const [lowStockThreshold, setLowStockThreshold] = useState(productToEdit?.lowStockThreshold?.toString() || '');
@@ -253,18 +257,17 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
         name: name.trim(),
         brand: brand.trim() || undefined,
         category,
-        price: parsedPrice,
-        needsPrice: noPrice,
+        ...(canPrice ? { price: parsedPrice, needsPrice: noPrice } : {}),
         unit,
         unitCheckedAt: new Date().toISOString(),
         description: description.trim(),
         prepTimeMinutes: parsedPrepTime,
-        stockCount: parsedStock,
-        inStock: isAvailable,
+        ...(canStock ? { stockCount: parsedStock } : {}),
+        ...(canStock || canShow ? { inStock: isAvailable } : {}),
         badge: badge.trim() || undefined,
         featured,
         imageUrl: savedImage,
-        active,
+        ...(canShow ? { active } : {}),
         lowStockThreshold: parsedThreshold,
         ...(parsedMax > 0 || productToEdit.maxPerOrder ? { maxPerOrder: parsedMax } : {}),
         ...optionFields,
@@ -428,7 +431,8 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
                   placeholder="Not set yet"
                   value={price}
                   onChange={e => setPrice(e.target.value)}
-                  className="w-full text-xs sm:text-sm p-2 bg-white border border-slate-200 rounded-xl focus:border-emerald-600 focus:outline-none tabular-nums font-bold"
+                  disabled={!canPrice}
+                  className="disabled:bg-slate-100 disabled:text-slate-500 w-full text-xs sm:text-sm p-2 bg-white border border-slate-200 rounded-xl focus:border-emerald-600 focus:outline-none tabular-nums font-bold"
                 />
               </div>
 
@@ -442,19 +446,22 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
                   step="0.25"
                   required
                   value={stockCount}
+                  disabled={!canStock}
                   onChange={e => {
                     setStockCount(e.target.value);
                     if (parseFloat(e.target.value) > 0) setInStock(true);
                   }}
-                  className="w-full text-xs sm:text-sm p-2 bg-white border border-slate-200 rounded-xl focus:border-emerald-600 focus:outline-none tabular-nums font-bold text-emerald-950"
+                  className="w-full text-xs sm:text-sm p-2 bg-white border border-slate-200 rounded-xl focus:border-emerald-600 focus:outline-none tabular-nums font-bold text-emerald-950 disabled:bg-slate-100 disabled:text-slate-500"
                 />
               </div>
             </div>
 
             <p className="text-[11px] text-slate-500">Customers see and pay the SP. Leave it empty until the price is confirmed: the product stays hidden from customers until then.</p>
 
+            {(!canPrice || !canStock) && <p className="text-[11px] font-semibold text-amber-800">{!canPrice && !canStock ? 'Your access does not include prices or stock quantities.' : !canPrice ? 'Your access does not include changing prices.' : 'Your access does not include changing stock quantities.'}</p>}
+
             {/* Quick stock buttons */}
-            <div className="flex items-center gap-1.5 pt-1">
+            {canStock && <div className="flex items-center gap-1.5 pt-1">
               <span className="text-[11px] font-semibold text-slate-500 mr-1">Add to stock:</span>
               {[
                 { label: '+5', val: 5 },
@@ -471,7 +478,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
                   {btn.label}
                 </button>
               ))}
-            </div>
+            </div>}
           </div>
 
           {/* Full, half and quarter */}
@@ -633,6 +640,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
               <input
                 type="checkbox"
                 checked={inStock}
+                disabled={!canShow && !canStock}
                 onChange={e => setInStock(e.target.checked)}
                 className="w-4 h-4 rounded text-emerald-600 focus:ring-0"
               />
@@ -655,6 +663,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
               <input
                 type="checkbox"
                 checked={active}
+                disabled={!canShow}
                 onChange={e => setActive(e.target.checked)}
                 className="w-4 h-4 rounded text-emerald-600 focus:ring-0"
               />

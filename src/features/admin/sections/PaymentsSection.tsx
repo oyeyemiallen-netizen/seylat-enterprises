@@ -17,6 +17,7 @@ import { OrderDocumentModal } from '../../orders/OrderDocumentModal';
 import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../../orders/orderDocument';
 import { BankDetailsCard } from '../../../components/BankDetailsCard';
 import { bankDetails } from '../../../utils/bankDetails';
+import { performedBy } from '../../../utils/delegation';
 
 type Tab = 'verify' | 'awaiting' | 'confirmed' | 'history';
 
@@ -42,12 +43,15 @@ const RECORD_LABELS: Record<PaymentRecord['action'], string> = {
  * the database rules enforce the same.
  */
 export const PaymentsSection: React.FC = () => {
-  const { orders, storeProfile, can, stats } = useApp();
+  const { orders, storeProfile, may, stats } = useApp();
   const sym = storeProfile.currencySymbol;
   const [tab, setTab] = useState<Tab>('verify');
   const [search, setSearch] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const history = usePaymentRecords(can('payments') && tab === 'history' && stats.unlocked);
+  // The whole ledger is a financial record. Without it, each open payment still shows its own history.
+  const ledger = may('finance.records');
+  const tabs = TABS.filter(t => t.id !== 'history' || ledger);
+  const history = usePaymentRecords(ledger && tab === 'history' && stats.unlocked);
 
   const lists = useMemo(() => ({
     verify: orders.filter(o => o.paymentStatus === 'submitted' || o.paymentStatus === 'verifying'),
@@ -65,7 +69,7 @@ export const PaymentsSection: React.FC = () => {
       <SectionHeader title="Payments" subtitle="Verify customer payments by hand. Uploading evidence never confirms a payment; only authorised staff can." />
 
       <div className="flex gap-1.5 overflow-x-auto no-scrollbar mb-3">
-        {TABS.map(t => (
+        {tabs.map(t => (
           <button key={t.id} onClick={() => setTab(t.id)} className={`px-3 min-h-[38px] rounded-xl text-xs font-bold whitespace-nowrap ${tab === t.id ? 'bg-emerald-800 text-white' : 'bg-white/80 border border-slate-200 text-slate-700 hover:bg-emerald-50'}`}>
             {t.label}{t.id !== 'history' && <span className={`ml-1.5 px-1.5 rounded ${tab === t.id ? 'bg-amber-400 text-emerald-950' : 'bg-slate-100'}`}>{lists[t.id].length}</span>}
           </button>
@@ -128,7 +132,7 @@ const RecordList: React.FC<{ records: PaymentRecord[]; sym: string; showOrder?: 
         {r.method && <span className="text-slate-500">{PAYMENT_METHOD_LABELS[r.method]}</span>}
         {r.reference && <span className="text-slate-500">ref <span className="font-mono">{r.reference}</span></span>}
         {r.receiptNumber && <span className="text-emerald-800 font-semibold">{r.receiptNumber}</span>}
-        <span className="text-slate-400 w-full sm:w-auto sm:ml-auto">{formatDateTime(r.at)} · {r.byName}</span>
+        <span className="text-slate-400 w-full sm:w-auto sm:ml-auto">{formatDateTime(r.at)} · {performedBy(r.byName, r.byRole)}</span>
         {r.note && <span className="w-full text-slate-600 italic">“{r.note}”</span>}
       </li>
     ))}
@@ -136,10 +140,13 @@ const RecordList: React.FC<{ records: PaymentRecord[]; sym: string; showOrder?: 
 );
 
 const PaymentReview: React.FC<{ order: Order; onClose: () => void }> = ({ order, onClose }) => {
-  const { storeProfile, actor, runAction, can } = useApp();
+  const { storeProfile, actor, runAction, can, may } = useApp();
   const sym = storeProfile.currencySymbol;
-  const allowed = can('payments');
-  const records = usePaymentRecords(allowed, order.id);
+  const mayConfirm = may('payments.confirm');
+  const mayReject = may('payments.reject');
+  const allowed = mayConfirm || mayReject;
+  const mayRead = may('payments.history');
+  const records = usePaymentRecords(mayRead, order.id);
   const balance = outstandingBalance(order);
   const sub = order.paymentSubmission;
   const [amount, setAmount] = useState(String(sub?.amount && sub.amount <= balance ? sub.amount : balance));
@@ -155,7 +162,7 @@ const PaymentReview: React.FC<{ order: Order; onClose: () => void }> = ({ order,
   const [evidence, setEvidence] = useState<PaymentEvidence | null>(null);
   const [evidenceError, setEvidenceError] = useState<string | null>(null);
   const [openDoc, setOpenDoc] = useState<OrderDocumentKind | null>(null);
-  const canConfirm = allowed && !['paid', 'refunded'].includes(order.paymentStatus) && !['awaiting_transport_fee', 'cancelled'].includes(order.status) && balance > 0;
+  const canConfirm = mayConfirm && !['paid', 'refunded'].includes(order.paymentStatus) && !['awaiting_transport_fee', 'cancelled'].includes(order.status) && balance > 0;
   const amountNum = Number(amount);
 
   const run = async (key: string, fn: () => Promise<unknown>, msg: string) => {
@@ -210,14 +217,16 @@ const PaymentReview: React.FC<{ order: Order; onClose: () => void }> = ({ order,
                   ? <a href={evidence.dataUrl} download={`${evidence.fileName.replace(/\.\w+$/, '') || 'payment'}.pdf`} className="inline-flex items-center gap-1 text-emerald-800 font-bold underline"><FileText className="w-3.5 h-3.5" /> Open {evidence.fileName}</a>
                   : <a href={evidence.dataUrl} target="_blank" rel="noreferrer"><img src={evidence.dataUrl} alt="Payment evidence uploaded by the customer" className="mt-1 max-h-80 rounded-xl border border-amber-200" /></a>
               ) : (
-                <Btn small onClick={() => loadEvidence(sub.evidenceId!)}><Eye className="w-3.5 h-3.5" /> View uploaded evidence</Btn>
+                may('payments.evidence')
+                  ? <Btn small onClick={() => loadEvidence(sub.evidenceId!)}><Eye className="w-3.5 h-3.5" /> View uploaded evidence</Btn>
+                  : <p className="text-slate-600">The customer uploaded evidence. Your access does not include opening it.</p>
               )
             )}
             {evidenceError && <p className="text-rose-700">{evidenceError}</p>}
           </div>
         )}
 
-        {!allowed && <p className="p-3 rounded-xl bg-slate-100 text-slate-700 flex gap-2"><ShieldAlert className="w-4 h-4 shrink-0" /> Only staff with the Payments permission can confirm or reject payments.</p>}
+        {!allowed && <p className="p-3 rounded-xl bg-slate-100 text-slate-700 flex gap-2"><ShieldAlert className="w-4 h-4 shrink-0" /> Your access does not include confirming or rejecting payments.</p>}
 
         {allowed && order.paymentStatus === 'submitted' && (
           <Btn disabled={busy !== null} onClick={() => run('verify', () => ops.startVerification(order.id, actor!), 'Marked as verification pending')}>
@@ -262,7 +271,7 @@ const PaymentReview: React.FC<{ order: Order; onClose: () => void }> = ({ order,
           </form>
         )}
 
-        {allowed && (order.paymentStatus === 'submitted' || order.paymentStatus === 'verifying') && (
+        {mayReject && (order.paymentStatus === 'submitted' || order.paymentStatus === 'verifying') && (
           rejecting ? (
             <div className="p-3 rounded-2xl bg-rose-50 border border-rose-200 space-y-2">
               <label className="block font-bold text-rose-900">Reason shown to the customer</label>
@@ -288,7 +297,7 @@ const PaymentReview: React.FC<{ order: Order; onClose: () => void }> = ({ order,
           </div>
         )}
 
-        {allowed && order.status === 'cancelled' && (order.paymentStatus === 'paid' || order.paymentStatus === 'partial') && (
+        {can('payments') && order.status === 'cancelled' && (order.paymentStatus === 'paid' || order.paymentStatus === 'partial') && (
           <div className="p-3 rounded-2xl border border-violet-200 bg-violet-50 space-y-2">
             <p className="font-bold text-violet-950">This order was cancelled after {formatMoney(amountReceived(order), sym)} was received.</p>
             <input value={refundNote} onChange={e => setRefundNote(e.target.value)} placeholder="Refund note, e.g. transfer reference" className="w-full p-2.5 border border-violet-200 rounded-xl bg-white" />
@@ -301,19 +310,19 @@ const PaymentReview: React.FC<{ order: Order; onClose: () => void }> = ({ order,
           {canShowReceipt(order) && <Btn small onClick={() => setOpenDoc('receipt')}><ReceiptText className="w-3.5 h-3.5" /> Receipt</Btn>}
         </div>
 
-        {allowed && (
+        {(allowed || mayRead) && (
           <div>
             <p className="font-bold text-slate-900 mb-1.5">Verification notes & payment history</p>
-            <div className="flex gap-2 mb-2">
+            {allowed && <div className="flex gap-2 mb-2">
               <input value={newNote && !rejecting ? newNote : ''} onChange={e => setNewNote(e.target.value)} placeholder="Add an internal note (staff only)" className="flex-1 p-2.5 border border-slate-200 rounded-xl" />
               <Btn small disabled={busy !== null || rejecting || newNote.trim().length < 2} onClick={async () => {
                 const ok = await run('note', () => ops.addPaymentNote(order, newNote, actor!).then(() => true), 'Note added');
                 if (ok) setNewNote('');
               }}><MessageSquarePlus className="w-3.5 h-3.5" /> Add</Btn>
-            </div>
-            <div className="border border-slate-200 rounded-2xl px-3 py-2">
+            </div>}
+            {mayRead && <div className="border border-slate-200 rounded-2xl px-3 py-2">
               {records.loading ? <p className="text-slate-500 py-2">Loading…</p> : records.data.length === 0 ? <p className="text-slate-500 py-2">No payment activity yet.</p> : <RecordList records={records.data} sym={sym} />}
-            </div>
+            </div>}
           </div>
         )}
       </div>

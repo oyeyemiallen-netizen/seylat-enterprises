@@ -1,4 +1,4 @@
-import { arrayUnion, collection, deleteDoc, doc, getDoc, runTransaction, updateDoc, writeBatch, setDoc, DocumentReference, WriteBatch } from 'firebase/firestore';
+import { arrayUnion, collection, doc, getDoc, runTransaction, updateDoc, writeBatch, setDoc, DocumentReference, WriteBatch } from 'firebase/firestore';
 import { db } from './firebase';
 import { guessWholesaleUnit } from '../utils/wholesaleUnits';
 import { enabledPortions, formatUnits, isQuarterStep, countOf, lineValue, minUnits, portionLabel, portionOf, unitsLabel } from '../utils/purchaseOptions';
@@ -21,19 +21,26 @@ import {
   StoreProfile,
   UserProfile,
 } from '../types';
-import { FULFILMENT_FLOW, formatMoney, hasConfirmedPrice, nowIso, ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PRE_PAYMENT_STATUSES, splitReceived } from '../utils/format';
+import { FULFILMENT_FLOW, formatMoney, hasConfirmedPrice, nowIso, ORDER_STATUS_LABELS, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS, PRE_PAYMENT_STATUSES, splitReceived } from '../utils/format';
 import { checkOrder } from '../utils/orderCheck';
 import { notifyOrder } from './inbox';
 import { alertStaff, cancelAlert, newOrderAlert, paymentAlert } from './staffAlerts';
+import { Actor, attempt, recordActivity, recordAlone, signedBy } from './activity';
 import { BANK_TRANSFER_CHARGE_LABEL, canSwitchPaymentMethod, transferChargeFor, transferChargeOf } from '../utils/transferCharge';
 import { accountDiscountLine, computeDiscount, discountEditable, DiscountRequest, originalOrderAmount } from '../utils/discounts';
 
 export class OperationError extends Error {}
 
-export interface Actor {
-  uid: string;
-  name: string;
-}
+export type { Actor };
+
+const money = (n: number) => formatMoney(n, '₦');
+/** The order a line of the staff activity history is about. */
+export const aboutOrder = (o: Order) => ({ orderId: o.id, orderNumber: o.orderNumber, customerName: o.customerName });
+
+/** Stock changes of this many units, or taking out half of what is left, are pointed out to the owner. */
+const BIG_STOCK_CHANGE = 20;
+export const isBigStockChange = (before: number, after: number) =>
+  Math.abs(after - before) >= BIG_STOCK_CHANGE || (after < before && (after === 0 || before - after >= before / 2));
 
 const inventoryLogRef = () => doc(collection(db, 'inventoryTransactions'));
 
@@ -56,8 +63,7 @@ export function inventoryEntry(
       delta: after - before,
       before,
       after,
-      by: actor.uid,
-      byName: actor.name,
+      ...signedBy(actor),
       at: nowIso(),
       ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== undefined && v !== '')),
     },
@@ -67,8 +73,7 @@ export function inventoryEntry(
 export const historyEntry = (actor: Actor, status: OrderStatus, note?: string): OrderStatusChange => ({
   status,
   at: nowIso(),
-  by: actor.uid,
-  byName: actor.name,
+  ...signedBy(actor),
   ...(note ? { note } : {}),
 });
 
@@ -228,7 +233,7 @@ export async function readCustomerDiscount(customerId: string): Promise<Customer
  * Only before any payment is submitted or confirmed. Every change is kept in discountRecords.
  */
 export async function setOrderDiscount(orderId: string, requests: DiscountRequest[], actor: Actor, note?: string): Promise<void> {
-  const changed = await runTransaction(db, async tx => {
+  const changed = await attempt(actor, { action: 'discount_changed', area: 'orders', summary: 'Change the discount on an order', orderId }, () => runTransaction(db, async tx => {
     const orderRef = doc(db, 'orders', orderId);
     const snap = await tx.get(orderRef);
     if (!snap.exists()) throw new OperationError('Order not found.');
@@ -244,7 +249,13 @@ export async function setOrderDiscount(orderId: string, requests: DiscountReques
     const action: DiscountRecord['action'] = discount === 0 ? 'removed' : before === 0 ? 'applied' : 'changed';
     const changed = discount !== before || JSON.stringify(lines) !== JSON.stringify(order.discountLines ?? []);
     if (!changed) throw new OperationError('Nothing changed.');
+    const activityId = recordActivity(tx, actor, {
+      action: 'discount_changed', area: 'orders', ...aboutOrder(order), reason: note?.trim(),
+      summary: `${action === 'removed' ? 'Removed the discount from' : `${action === 'applied' ? 'Gave' : 'Changed'} a discount on`} order ${order.orderNumber}`,
+      before: `Discount ${money(before)}, total ${money(order.total)}`, after: `Discount ${money(discount)}, total ${money(total)}`,
+    });
     tx.update(orderRef, {
+      activityId,
       discount,
       discountLines: lines,
       total,
@@ -260,12 +271,12 @@ export async function setOrderDiscount(orderId: string, requests: DiscountReques
     const record: DiscountRecord = {
       id: recRef.id, kind: 'order', action, customerId: order.customerId, customerName: order.customerName,
       orderId, orderNumber: order.orderNumber, originalAmount: originalOrderAmount(order), discountAmount: discount, finalAmount: total,
-      lines, approvedBy: actor.uid, approvedByName: actor.name, by: actor.uid, at,
+      lines, approvedBy: actor.uid, approvedByName: actor.name, by: actor.uid, ...(actor.role === 'acting' ? { byRole: 'acting' as const } : {}), at,
       ...(note?.trim() ? { note: note.trim().slice(0, 300) } : {}),
     };
     tx.set(recRef, record);
     return { ...order, discount, total };
-  });
+  }));
   notifyOrder(changed, 'order_updated', changed.discount === 0
     ? `The discount on order ${changed.orderNumber} was removed. New total: ${formatMoney(changed.total, '₦')}.`
     : `A discount of ${formatMoney(changed.discount, '₦')} was applied to order ${changed.orderNumber}. New total: ${formatMoney(changed.total, '₦')}.`);
@@ -305,6 +316,11 @@ export async function saveCustomerDiscount(
     note: [input.active ? '' : 'Paused (not applied to new orders).', note?.trim().slice(0, 300) ?? ''].filter(Boolean).join(' ') || undefined,
   };
   batch.set(recRef, JSON.parse(JSON.stringify(record)));
+  const rate = (d: Pick<CustomerDiscount, 'type' | 'value' | 'active'>) => `${d.type === 'percent' ? `${d.value}%` : money(d.value)}${d.active ? '' : ' (paused)'}`;
+  recordActivity(batch, actor, {
+    action: 'customer_discount', area: 'customers', customerName: customer.name, reason: note?.trim(),
+    summary: `${existing ? 'Changed' : 'Gave'} a special discount for ${customer.name}`, before: existing ? rate(existing) : 'None', after: rate(input),
+  });
   await batch.commit();
 }
 
@@ -320,6 +336,10 @@ export async function removeCustomerDiscount(existing: CustomerDiscount, actor: 
     ...(note?.trim() ? { note: note.trim().slice(0, 300) } : {}),
   };
   batch.set(recRef, record);
+  recordActivity(batch, actor, {
+    action: 'customer_discount', area: 'customers', customerName: existing.customerName, reason: note?.trim(),
+    summary: `Removed the special discount of ${existing.customerName}`, before: existing.type === 'percent' ? `${existing.value}%` : money(existing.value), after: 'None',
+  });
   await batch.commit();
 }
 
@@ -335,7 +355,7 @@ export async function removeCustomerDiscount(existing: CustomerDiscount, actor: 
 export async function setTransportFee(orderId: string, fee: number, actor: Actor, accepted: string[] = []): Promise<void> {
   if (!Number.isFinite(fee) || fee < 0) throw new OperationError('Enter a transportation cost of 0 or more.');
   const transport = Math.round(fee);
-  const { changed, first, corrected } = await runTransaction(db, async tx => {
+  const { changed, first, corrected } = await attempt(actor, { action: 'transport_set', area: 'orders', summary: 'Set the transportation cost of an order', orderId }, () => runTransaction(db, async tx => {
     const orderRef = doc(db, 'orders', orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new OperationError('Order not found.');
@@ -355,11 +375,17 @@ export async function setTransportFee(orderId: string, fee: number, actor: Actor
       differences = check.review;
     }
     const at = nowIso();
-    if (!order.stockDeducted) reserveStock(tx, order, orderId, productRefs, productSnaps, actor, at);
-
     const total = order.subtotal + transport + order.tip + (order.extraCharges ?? 0) + transferChargeOf(order) - order.discount;
     const first = order.status === 'awaiting_transport_fee';
+    const activityId = recordActivity(tx, actor, {
+      action: 'transport_set', area: 'orders', ...aboutOrder(order),
+      summary: first ? `Accepted order ${order.orderNumber} and sent the invoice` : `Corrected the transportation cost of order ${order.orderNumber}`,
+      before: first ? 'Transportation not set' : `Transportation ${money(order.deliveryFee)}, total ${money(order.total)}`,
+      after: `Transportation ${money(transport)}, total ${money(total)}`,
+    });
+    if (!order.stockDeducted) reserveStock(tx, order, orderId, productRefs, productSnaps, actor, at, activityId);
     tx.update(orderRef, {
+      activityId,
       deliveryFee: transport,
       total,
       status: 'awaiting_payment',
@@ -377,7 +403,7 @@ export async function setTransportFee(orderId: string, fee: number, actor: Actor
         : {}),
     });
     return { changed: { ...order, deliveryFee: transport, total, status: 'awaiting_payment' } as Order, first, corrected: order.deliveryFee !== transport };
-  });
+  }));
   if (first) notifyOrder(changed, 'awaiting_payment');
   else if (corrected) notifyOrder(changed, 'order_updated', `The transportation cost of order ${changed.orderNumber} is now ${formatMoney(transport, '₦')}. New total: ${formatMoney(changed.total, '₦')}.`);
 }
@@ -390,7 +416,9 @@ export function reserveStock(
   productRefs: DocumentReference[],
   productSnaps: Awaited<ReturnType<Parameters<Parameters<typeof runTransaction>[1]>[0]['get']>>[],
   actor: Actor,
-  at: string
+  at: string,
+  /** The line in the staff activity history this belongs to. */
+  activityId: string
 ) {
   const needed = new Map<string, number>();
   order.items.forEach(i => needed.set(i.product.id, (needed.get(i.product.id) ?? 0) + i.quantity));
@@ -412,7 +440,7 @@ export function reserveStock(
     seen.add(id);
     const p = snap.data() as Product;
     const after = p.stockCount - needed.get(id)!;
-    tx.update(productRefs[idx], { stockCount: after, inStock: after > 0, stockUpdatedAt: at, updatedAt: at });
+    tx.update(productRefs[idx], { stockCount: after, inStock: after > 0, stockUpdatedAt: at, updatedAt: at, activityId });
     const log = inventoryEntry(actor, p, 'order_deduction', p.stockCount, after, { orderId, orderNumber: order.orderNumber, reason: 'Reserved for order (transport fee set)' });
     tx.set(log.ref, log.data);
   });
@@ -431,18 +459,25 @@ export async function advanceOrder(order: Order, next: OrderStatus, actor: Actor
   if (from === -1 || to <= from) throw new OperationError(`Cannot move an order from ${ORDER_STATUS_LABELS[order.status]} to ${ORDER_STATUS_LABELS[next]}.`);
 
   const at = nowIso();
-  await runTransaction(db, async tx => {
+  const delivery = next === 'out_for_delivery' || next === 'delivered';
+  const entry = {
+    action: next === 'delivered' ? 'delivery_confirmed' : 'status_changed', area: delivery ? 'delivery' as const : 'orders' as const, ...aboutOrder(order),
+    summary: next === 'delivered' ? `Confirmed delivery of order ${order.orderNumber}` : `Moved order ${order.orderNumber} to ${ORDER_STATUS_LABELS[next]}`,
+    before: ORDER_STATUS_LABELS[order.status], after: ORDER_STATUS_LABELS[next],
+  };
+  await attempt(actor, entry, () => runTransaction(db, async tx => {
     const ref = doc(db, 'orders', order.id);
     const snap = await tx.get(ref);
     const current = snap.data() as Order | undefined;
     if (!current || current.status !== order.status) throw new OperationError('This order changed meanwhile. Please check it again.');
     tx.update(ref, {
+      activityId: recordActivity(tx, actor, entry),
       status: next,
       updatedAt: at,
       ...(next === 'delivered' ? { deliveredAt: at, estimatedDeliveryTimeMinutes: 0 } : {}),
       statusHistory: arrayUnion(historyEntry(actor, next, note ?? CUSTOMER_STATUS_NOTES[next])),
     });
-  });
+  }));
   if (next === 'processing' || next === 'ready' || next === 'out_for_delivery' || next === 'delivered') notifyOrder({ ...order, status: next }, next);
 }
 
@@ -458,7 +493,7 @@ const CUSTOMER_STATUS_NOTES: Partial<Record<OrderStatus, string>> = {
  * inventory once only (guarded by stockRestored inside the transaction). Payment records are kept.
  */
 export async function cancelOrder(orderId: string, reason: string, restoreStock: boolean, actor: Actor): Promise<void> {
-  const cancelled = await runTransaction(db, async tx => {
+  const cancelled = await attempt(actor, { action: 'order_cancelled', area: 'orders', summary: 'Cancel an order', orderId, reason }, () => runTransaction(db, async tx => {
     const orderRef = doc(db, 'orders', orderId);
     const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new OperationError('Order not found.');
@@ -468,22 +503,28 @@ export async function cancelOrder(orderId: string, reason: string, restoreStock:
 
     const shouldRestore = restoreStock && order.stockDeducted && !order.stockRestored;
     const at = nowIso();
+    const ids = shouldRestore ? [...new Set(order.items.map(i => i.product.id))] : [];
+    const refs = ids.map(id => doc(db, 'products', id));
+    const snaps = await Promise.all(refs.map(r => tx.get(r)));
+    const activityId = recordActivity(tx, actor, {
+      action: 'order_cancelled', area: 'orders', ...aboutOrder(order), reason,
+      summary: `Cancelled order ${order.orderNumber}${shouldRestore ? ' and put its items back in stock' : ''}`,
+      before: ORDER_STATUS_LABELS[order.status], after: ORDER_STATUS_LABELS.cancelled,
+    });
     if (shouldRestore) {
-      const ids = [...new Set(order.items.map(i => i.product.id))];
-      const refs = ids.map(id => doc(db, 'products', id));
-      const snaps = await Promise.all(refs.map(r => tx.get(r)));
       snaps.forEach((snap, idx) => {
         if (!snap.exists()) return;
         const p = snap.data() as Product;
         const qty = order.items.filter(i => i.product.id === ids[idx]).reduce((s, i) => s + i.quantity, 0);
         const after = p.stockCount + qty;
-        tx.update(refs[idx], { stockCount: after, inStock: true, stockUpdatedAt: at, updatedAt: at });
+        tx.update(refs[idx], { stockCount: after, inStock: true, stockUpdatedAt: at, updatedAt: at, activityId });
         const log = inventoryEntry(actor, p, 'order_restoration', p.stockCount, after, { orderId, orderNumber: order.orderNumber, reason: `Order cancelled: ${reason}` });
         tx.set(log.ref, log.data);
       });
     }
 
     tx.update(orderRef, {
+      activityId,
       status: 'cancelled',
       cancellationReason: reason,
       cancelledAt: at,
@@ -493,7 +534,7 @@ export async function cancelOrder(orderId: string, reason: string, restoreStock:
       statusHistory: arrayUnion(historyEntry(actor, 'cancelled', reason)),
     });
     return { ...order, status: 'cancelled' } as Order;
-  });
+  }));
   notifyOrder(cancelled, 'cancelled', reason);
 }
 
@@ -516,26 +557,35 @@ export async function askToCancel(order: Order, reason: string): Promise<void> {
 export async function declineCancelRequest(order: Order, answer: string, actor: Actor): Promise<void> {
   const text = answer.trim().slice(0, 300);
   const at = nowIso();
-  await runTransaction(db, async tx => {
+  const entry = {
+    action: 'cancel_declined', area: 'orders' as const, ...aboutOrder(order), reason: text,
+    summary: `Declined the request to cancel order ${order.orderNumber}`, before: 'Customer asked to cancel', after: 'Order continues',
+  };
+  await attempt(actor, entry, () => runTransaction(db, async tx => {
     const ref = doc(db, 'orders', order.id);
     const current = (await tx.get(ref)).data() as Order | undefined;
     if (current?.cancelRequest?.status !== 'asked' || current.status === 'cancelled') throw new OperationError('This request has already been answered.');
     tx.update(ref, {
+      activityId: recordActivity(tx, actor, entry),
       cancelRequest: { ...current.cancelRequest, status: 'declined', answeredAt: at, answeredBy: actor.uid, answeredByName: actor.name, ...(text ? { answer: text } : {}) },
       updatedAt: at,
     });
-  });
+  }));
   notifyOrder(order, 'cancel_declined', text);
 }
 
-export async function assignCourier(orderId: string, courier: Courier, actor: Actor): Promise<void> {
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'orders', orderId), {
-    courier: { name: courier.name.trim(), phone: courier.phone.trim(), vehicle: courier.vehicle?.trim() || '' },
-    updatedAt: nowIso(),
+export async function assignCourier(order: Order, courier: Courier, actor: Actor): Promise<void> {
+  const words = (c?: Courier) => (c?.name ? [c.name, c.phone, c.vehicle].filter(Boolean).join(', ') : 'Nobody');
+  const next = { name: courier.name.trim(), phone: courier.phone.trim(), vehicle: courier.vehicle?.trim() || '' };
+  const entry = {
+    action: 'courier_assigned', area: 'delivery' as const, ...aboutOrder(order),
+    summary: `Assigned order ${order.orderNumber} to ${next.name} for delivery`, before: words(order.courier), after: words(next),
+  };
+  await attempt(actor, entry, async () => {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'orders', order.id), { courier: next, updatedAt: nowIso(), activityId: recordActivity(batch, actor, entry) });
+    await batch.commit();
   });
-  await batch.commit();
-  void actor;
 }
 
 // ---------------------------------------------------------------------------
@@ -647,16 +697,20 @@ export async function changePaymentMethod(orderId: string, method: PaymentMethod
 
 /** Staff mark that they are checking the account ("Verification pending"). */
 export async function startVerification(orderId: string, actor: Actor): Promise<void> {
-  await runTransaction(db, async tx => {
+  await attempt(actor, { action: 'payment_checking', area: 'payments', summary: 'Start checking a payment', orderId }, () => runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
     const order = snap.data() as Order;
     if (order.paymentStatus !== 'submitted') throw new OperationError('Only submitted payments can be moved to verification.');
     const at = nowIso();
-    tx.update(ref, { paymentStatus: 'verifying', updatedAt: at });
-    paymentRecord(tx, order, orderId, { action: 'verifying', amount: 0, by: actor.uid, byName: actor.name }, at);
-  });
+    const activityId = recordActivity(tx, actor, {
+      action: 'payment_checking', area: 'payments', ...aboutOrder(order), summary: `Started checking the payment for order ${order.orderNumber}`,
+      before: PAYMENT_STATUS_LABELS.submitted, after: PAYMENT_STATUS_LABELS.verifying,
+    });
+    tx.update(ref, { paymentStatus: 'verifying', updatedAt: at, activityId });
+    paymentRecord(tx, order, orderId, { action: 'verifying', amount: 0, ...signedBy(actor) }, at);
+  }));
 }
 
 const refKey = (reference: string) => reference.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 100);
@@ -680,7 +734,7 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
   const reference = input.reference.trim().slice(0, 120);
   if (!Number.isFinite(amount) || amount <= 0) throw new OperationError('Enter the amount you confirmed in the account.');
   if (input.method !== 'cash_on_delivery' && refKey(reference).length < 3) throw new OperationError('Enter the bank or POS reference you checked.');
-  const { changed, fullyPaid, receiptNumber } = await runTransaction(db, async tx => {
+  const { changed, fullyPaid, receiptNumber } = await attempt(actor, { action: 'payment_confirmed', area: 'payments', summary: `Confirm a payment of ${money(amount)}`, orderId }, () => runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
@@ -704,8 +758,15 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
     const receiptNumber = fullyPaid ? `RCT-${order.orderNumber.replace(/^[A-Z]+-/, '')}` : undefined;
     const portions = splitReceived(order, after);
     const prior = splitReceived(order, before);
+    const activityId = recordActivity(tx, actor, {
+      action: 'payment_confirmed', area: 'payments', ...aboutOrder(order), reason: input.note?.trim(),
+      summary: `Confirmed ${fullyPaid ? 'payment' : 'part payment'} of ${money(amount)} for order ${order.orderNumber}`,
+      before: `${PAYMENT_STATUS_LABELS[order.paymentStatus]}, received ${money(before)}`,
+      after: `${PAYMENT_STATUS_LABELS[fullyPaid ? 'paid' : 'partial']}, received ${money(after)} of ${money(order.total)}`,
+    }, { tellOwner: actor.role === 'acting' });
     if (keyRef) tx.set(keyRef, { orderId, orderNumber: order.orderNumber, amount, by: actor.uid, at });
     tx.update(ref, {
+      activityId,
       amountReceived: after,
       paymentStatus: fullyPaid ? 'paid' : 'partial',
       paymentMethod: input.method,
@@ -733,7 +794,7 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
       ...(transferChargeOf(order) ? { transferChargePortion: portions.transferCharge - prior.transferCharge } : {}),
       receivedAfter: after, ...(receiptNumber ? { receiptNumber } : {}),
       ...(input.note?.trim() ? { note: input.note.trim().slice(0, 500) } : {}),
-      by: actor.uid, byName: actor.name,
+      ...signedBy(actor),
     }, at);
     return {
       fullyPaid, receiptNumber,
@@ -742,7 +803,7 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
         status: !PRE_PAYMENT_STATUSES.includes(order.status) ? order.status : fullyPaid ? 'payment_confirmed' : 'awaiting_payment',
       } as Order,
     };
-  });
+  }));
   notifyOrder(changed, fullyPaid ? 'payment_confirmed' : 'payment_partial');
   return { fullyPaid, receiptNumber };
 }
@@ -750,23 +811,28 @@ export async function confirmPayment(orderId: string, input: ConfirmPaymentInput
 /** Staff could not verify the payment. The reason is shown to the customer, who can send details again. */
 export async function rejectPayment(orderId: string, reason: string, internalNote: string, actor: Actor): Promise<void> {
   if (reason.trim().length < 3) throw new OperationError('Give the customer a short reason.');
-  const rejected = await runTransaction(db, async tx => {
+  const rejected = await attempt(actor, { action: 'payment_rejected', area: 'payments', summary: 'Reject a payment', orderId, reason: reason.trim() }, () => runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
     const order = snap.data() as Order;
     if (order.paymentStatus !== 'submitted' && order.paymentStatus !== 'verifying') throw new OperationError('Only submitted payments can be rejected.');
     const at = nowIso();
+    const paymentStatus = (order.amountReceived ?? 0) > 0 ? 'partial' as const : 'rejected' as const;
     tx.update(ref, {
-      paymentStatus: (order.amountReceived ?? 0) > 0 ? 'partial' : 'rejected',
+      activityId: recordActivity(tx, actor, {
+        action: 'payment_rejected', area: 'payments', ...aboutOrder(order), reason: reason.trim(), summary: `Rejected the payment for order ${order.orderNumber}`,
+        before: PAYMENT_STATUS_LABELS[order.paymentStatus], after: PAYMENT_STATUS_LABELS[paymentStatus],
+      }),
+      paymentStatus,
       status: 'awaiting_payment',
       paymentRejectionReason: reason.trim().slice(0, 300),
       updatedAt: at,
       statusHistory: arrayUnion(historyEntry(actor, 'awaiting_payment', `Payment could not be verified: ${reason.trim()}`)),
     });
-    paymentRecord(tx, order, orderId, { action: 'rejected', amount: 0, note: [reason.trim(), internalNote.trim()].filter(Boolean).join(' — Internal: '), reference: order.paymentSubmission?.reference, by: actor.uid, byName: actor.name }, at);
+    paymentRecord(tx, order, orderId, { action: 'rejected', amount: 0, note: [reason.trim(), internalNote.trim()].filter(Boolean).join(' — Internal: '), reference: order.paymentSubmission?.reference, ...signedBy(actor) }, at);
     return { ...order, status: 'awaiting_payment' } as Order;
-  });
+  }));
   notifyOrder(rejected, 'payment_rejected', reason.trim().slice(0, 300));
 }
 
@@ -774,23 +840,28 @@ export async function rejectPayment(orderId: string, reason: string, internalNot
 export async function addPaymentNote(order: Order, note: string, actor: Actor): Promise<void> {
   if (note.trim().length < 2) throw new OperationError('Write the note first.');
   const batch = writeBatch(db);
-  paymentRecord(batch, order, order.id, { action: 'note', amount: 0, note: note.trim().slice(0, 500), by: actor.uid, byName: actor.name }, nowIso());
+  paymentRecord(batch, order, order.id, { action: 'note', amount: 0, note: note.trim().slice(0, 500), ...signedBy(actor) }, nowIso());
+  recordActivity(batch, actor, { action: 'payment_note', area: 'payments', ...aboutOrder(order), summary: `Wrote a payment note on order ${order.orderNumber}`, after: note.trim() });
   await batch.commit();
 }
 
 /** Marks a confirmed payment on a cancelled order as refunded. The original confirmation stays in the history. */
 export async function refundPayment(orderId: string, note: string, actor: Actor): Promise<void> {
-  const refunded = await runTransaction(db, async tx => {
+  const refunded = await attempt(actor, { action: 'payment_refunded', area: 'payments', summary: 'Mark a payment as refunded', orderId }, () => runTransaction(db, async tx => {
     const ref = doc(db, 'orders', orderId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Order not found.');
     const order = snap.data() as Order;
     if (order.status !== 'cancelled' || !['paid', 'partial'].includes(order.paymentStatus)) throw new OperationError('Only payments on cancelled orders can be refunded.');
     const at = nowIso();
-    tx.update(ref, { paymentStatus: 'refunded', updatedAt: at });
-    paymentRecord(tx, order, orderId, { action: 'refunded', amount: order.amountReceived ?? 0, ...(note.trim() ? { note: note.trim().slice(0, 500) } : {}), by: actor.uid, byName: actor.name }, at);
+    const activityId = recordActivity(tx, actor, {
+      action: 'payment_refunded', area: 'payments', ...aboutOrder(order), reason: note.trim(), summary: `Marked the payment of ${money(order.amountReceived ?? 0)} for order ${order.orderNumber} as refunded`,
+      before: PAYMENT_STATUS_LABELS[order.paymentStatus], after: PAYMENT_STATUS_LABELS.refunded,
+    });
+    tx.update(ref, { paymentStatus: 'refunded', updatedAt: at, activityId });
+    paymentRecord(tx, order, orderId, { action: 'refunded', amount: order.amountReceived ?? 0, ...(note.trim() ? { note: note.trim().slice(0, 500) } : {}), ...signedBy(actor) }, at);
     return { ...order, paymentStatus: 'refunded' } as Order;
-  });
+  }));
   notifyOrder(refunded, 'payment_refunded');
 }
 
@@ -805,7 +876,7 @@ export async function adjustStock(productId: string, kind: StockAdjustment, quan
   if (!Number.isFinite(quantity) || quantity < 0 || !isQuarterStep(quantity)) {
     throw new OperationError('Enter a whole number, or a part in quarters (0.25, 0.5 or 0.75).');
   }
-  return runTransaction(db, async tx => {
+  return attempt(actor, { action: 'stock_changed', area: 'stock', summary: `${kind === 'restock' ? 'Add' : kind === 'reduction' ? 'Take out' : 'Set the count to'} ${formatUnits(quantity)}`, productId, reason }, () => runTransaction(db, async tx => {
     const ref = doc(db, 'products', productId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Product not found.');
@@ -814,19 +885,26 @@ export async function adjustStock(productId: string, kind: StockAdjustment, quan
     if (after < 0) throw new OperationError(`Cannot remove ${formatUnits(quantity)}; only ${formatUnits(p.stockCount)} in stock.`);
     if (after === p.stockCount) throw new OperationError('That would not change the stock level.');
     const at = nowIso();
-    tx.update(ref, { stockCount: after, inStock: after > 0, stockUpdatedAt: at, updatedAt: at });
+    const delta = after - p.stockCount;
+    const activityId = recordActivity(tx, actor, {
+      action: 'stock_changed', area: 'stock', productId, productName: p.name, reason, quantity: delta,
+      summary: kind === 'correction' ? `Corrected the stock of ${p.name} to ${unitsLabel(after, p.unit)}`
+        : `${kind === 'restock' ? 'Added' : 'Took out'} ${unitsLabel(Math.abs(delta), p.unit)} of ${p.name}`,
+      before: `${formatUnits(p.stockCount)} in stock`, after: `${formatUnits(after)} in stock`,
+    }, { tellOwner: actor.role === 'acting' && isBigStockChange(p.stockCount, after) });
+    tx.update(ref, { stockCount: after, inStock: after > 0, stockUpdatedAt: at, updatedAt: at, activityId });
     const log = inventoryEntry(actor, p, kind, p.stockCount, after, { reason });
     tx.set(log.ref, log.data);
     return after;
-  });
+  }));
 }
 
 // ---------------------------------------------------------------------------
 // Products and prices
 // ---------------------------------------------------------------------------
 
-function addProductWrites(batch: WriteBatch, product: Product, actor: Actor, at: string) {
-  batch.set(doc(db, 'products', product.id), JSON.parse(JSON.stringify({ ...product, active: product.active ?? true, createdAt: at, updatedAt: at, stockUpdatedAt: at })));
+function addProductWrites(batch: WriteBatch, product: Product, actor: Actor, at: string, activityId: string) {
+  batch.set(doc(db, 'products', product.id), JSON.parse(JSON.stringify({ ...product, activityId, active: product.active ?? true, createdAt: at, updatedAt: at, stockUpdatedAt: at })));
   if (product.stockCount > 0) {
     const log = inventoryEntry(actor, product, 'initial', 0, product.stockCount, { reason: product.isDemo ? 'Opening stock (demo data)' : 'Opening stock' });
     batch.set(log.ref, log.data);
@@ -835,14 +913,26 @@ function addProductWrites(batch: WriteBatch, product: Product, actor: Actor, at:
 
 /** Creates a product and records its opening stock, in one step. */
 export async function createProduct(product: Product, actor: Actor): Promise<void> {
-  const batch = writeBatch(db);
-  addProductWrites(batch, product, actor, nowIso());
-  await batch.commit();
+  const entry = {
+    action: 'product_added', area: 'products' as const, productId: product.id, productName: product.name, quantity: product.stockCount,
+    summary: `Added the product ${product.name}`, after: `${product.needsPrice ? 'No price yet' : money(product.price)}, ${unitsLabel(product.stockCount, product.unit)} in stock`,
+  };
+  await attempt(actor, entry, async () => {
+    const batch = writeBatch(db);
+    addProductWrites(batch, product, actor, nowIso(), recordActivity(batch, actor, entry));
+    await batch.commit();
+  });
 }
 
 /** Removes a product. Past orders keep their own copy; the stock history is kept. */
-export async function deleteProduct(productId: string): Promise<void> {
-  await deleteDoc(doc(db, 'products', productId));
+export async function deleteProduct(product: Product, actor: Actor): Promise<void> {
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'products', product.id));
+  recordActivity(batch, actor, {
+    action: 'product_deleted', area: 'products', productId: product.id, productName: product.name,
+    summary: `Deleted the product ${product.name}`, before: `${money(product.price)}, ${unitsLabel(product.stockCount, product.unit)} in stock`,
+  });
+  await batch.commit();
 }
 
 /**
@@ -864,14 +954,18 @@ const sameName = (a: string, b: string) => productNameKey(a) === productNameKey(
  * Removes duplicates of a product: each leaves the shop and the admin lists and points to the one kept.
  * The kept product is not changed. Orders keep their own copy of what was bought and are not touched.
  */
-export async function removeDuplicates(keepId: string, duplicateIds: string[]): Promise<void> {
+export async function removeDuplicates(keepId: string, duplicateIds: string[], actor: Actor): Promise<void> {
   await runTransaction(db, async tx => {
     if (duplicateIds.includes(keepId)) throw new OperationError('The product being kept cannot also be removed.');
     const snaps = await Promise.all([keepId, ...duplicateIds].map(id => tx.get(doc(db, 'products', id))));
     if (snaps.some(s => !s.exists())) throw new OperationError('One of these products no longer exists.');
     if ((snaps[0].data() as Product).mergedInto) throw new OperationError('The product being kept was itself removed as a duplicate.');
     const at = nowIso();
-    snaps.slice(1).forEach(s => tx.update(s.ref, { mergedInto: keepId, mergedAt: at, active: false, featured: false, updatedAt: at }));
+    const names = snaps.map(s => (s.data() as Product).name);
+    const activityId = recordActivity(tx, actor, {
+      action: 'duplicates_removed', area: 'products', productId: keepId, productName: names[0], summary: `Removed duplicates of ${names[0]}`, before: names.slice(1).join(', '),
+    });
+    snaps.slice(1).forEach(s => tx.update(s.ref, { mergedInto: keepId, mergedAt: at, active: false, featured: false, updatedAt: at, activityId }));
   });
 }
 
@@ -890,17 +984,19 @@ export async function addDemoProducts(
   if (toAdd.length) {
     const batch = writeBatch(db);
     const at = nowIso();
-    for (const p of toAdd) addProductWrites(batch, p, actor, at);
+    const activityId = recordActivity(batch, actor, { action: 'product_added', area: 'products', summary: `Added ${toAdd.length} demo products` });
+    for (const p of toAdd) addProductWrites(batch, p, actor, at, activityId);
     await batch.commit();
   }
   return { added: toAdd.length, skipped };
 }
 
 /** Deletes every demo product. Genuine products are never touched. */
-export async function deleteDemoProducts(products: Product[]): Promise<number> {
+export async function deleteDemoProducts(products: Product[], actor: Actor): Promise<number> {
   const demo = products.filter(p => p.isDemo === true);
   for (let i = 0; i < demo.length; i += 200) {
     const batch = writeBatch(db);
+    recordActivity(batch, actor, { action: 'product_deleted', area: 'products', summary: `Deleted ${demo.slice(i, i + 200).length} demo products` });
     for (const p of demo.slice(i, i + 200)) {
       batch.delete(doc(db, 'products', p.id));
     }
@@ -915,17 +1011,22 @@ export async function deleteDemoProducts(products: Product[]): Promise<number> {
  * of the old price.
  */
 export async function saveProductChanges(productId: string, updates: Partial<Product>, actor: Actor): Promise<void> {
-  await runTransaction(db, async tx => {
+  await attempt(actor, { action: 'product_edited', area: 'products', summary: `Edit ${updates.name ?? 'a product'}`, productId }, () => runTransaction(db, async tx => {
     const ref = doc(db, 'products', productId);
     const snap = await tx.get(ref);
     if (!snap.exists()) throw new OperationError('Product not found.');
     const before = snap.data() as Product;
     const at = nowIso();
-    const clean = JSON.parse(JSON.stringify(updates)) as Partial<Product>;
+    // Only what is really different is written: someone allowed to change prices alone changes nothing else.
+    const clean = Object.fromEntries(Object.entries(JSON.parse(JSON.stringify(updates)) as Partial<Product>)
+      .filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(before[k as keyof Product]))) as Partial<Product>;
     // Setting a real price confirms it, so an imported product waiting for a price can go on sale.
     if (typeof updates.price === 'number' && updates.price > 0 && before.needsPrice) clean.needsPrice = false;
     const stockChanged = typeof updates.stockCount === 'number' && updates.stockCount !== before.stockCount;
-    tx.update(ref, { ...clean, updatedAt: at, ...(stockChanged ? { stockUpdatedAt: at } : {}) });
+    const { entry, tellOwner } = describeProductChange(before, clean);
+    if (!entry) return; // nothing changed
+    const activityId = recordActivity(tx, actor, entry, { tellOwner: tellOwner && actor.role === 'acting' });
+    tx.update(ref, { ...clean, activityId, updatedAt: at, ...(stockChanged ? { stockUpdatedAt: at } : {}) });
 
     if (typeof updates.price === 'number' && updates.price !== before.price) {
       const priceRef = doc(collection(db, 'priceHistory'));
@@ -935,8 +1036,7 @@ export async function saveProductChanges(productId: string, updates: Partial<Pro
         productName: updates.name ?? before.name,
         oldPrice: before.price,
         newPrice: updates.price,
-        by: actor.uid,
-        byName: actor.name,
+        ...signedBy(actor),
         at,
       });
     }
@@ -944,8 +1044,49 @@ export async function saveProductChanges(productId: string, updates: Partial<Pro
       const log = inventoryEntry(actor, before, 'correction', before.stockCount, updates.stockCount!, { reason: 'Edited in product form' });
       tx.set(log.ref, log.data);
     }
-  });
+  }));
 }
+
+const FIELD_WORDS: Partial<Record<keyof Product, string>> = {
+  name: 'Name', brand: 'Brand', description: 'Description', category: 'Category', unit: 'Unit', imageUrl: 'Photo', badge: 'Badge', featured: 'Featured',
+  active: 'Shown in shop', inStock: 'In stock', price: 'Price', stockCount: 'Stock', lowStockThreshold: 'Low stock at', minPerOrder: 'Minimum per order',
+  maxPerOrder: 'Maximum per order', purchaseOptions: 'Purchase options', prepTimeMinutes: 'Preparation time', needsPrice: 'Needs a price',
+};
+
+/** The line for an edited product: which fields changed, from what to what. */
+function describeProductChange(before: Product, changes: Partial<Product>) {
+  const keys = (Object.keys(changes) as (keyof Product)[]).filter(k => FIELD_WORDS[k] && !(k === 'needsPrice' && changes.price !== undefined));
+  if (!Object.keys(changes).length) return { entry: null, tellOwner: false };
+  const show = (k: keyof Product, p: Partial<Product>) => {
+    const v = p[k];
+    if (k === 'price') return p.price ? money(p.price) : 'no price';
+    if (k === 'imageUrl') return v ? 'photo' : 'none';
+    if (k === 'purchaseOptions') return Object.entries((v as Record<string, boolean>) ?? { full: true }).filter(([, on]) => on).map(([n]) => n).join(', ');
+    if (typeof v === 'boolean') return v ? 'yes' : 'no';
+    if (k === 'stockCount') return formatUnits(Number(v));
+    return v === undefined || v === '' ? 'none' : String(v).slice(0, 120);
+  };
+  const list = (p: Partial<Product>) => keys.map(k => `${FIELD_WORDS[k]}: ${show(k, p)}`).join('; ');
+  const price = changes.price !== undefined, stock = changes.stockCount !== undefined;
+  const visible = changes.active !== undefined || changes.inStock !== undefined;
+  const only = (...allowed: (keyof Product)[]) => keys.every(k => allowed.includes(k));
+  const action = price ? 'price_changed' : stock && only('stockCount', 'inStock') ? 'stock_changed' : visible && only('active', 'inStock') ? 'availability_changed' : 'product_edited';
+  const summary = price ? `Changed the price of ${before.name} from ${show('price', before)} to ${show('price', changes)}`
+    : action === 'stock_changed' ? `Corrected the stock of ${before.name} to ${show('stockCount', changes)}`
+    : action === 'availability_changed' ? (changes.active === false ? `Hid ${before.name} from the shop` : changes.active ? `Put ${before.name} back in the shop` : `Marked ${before.name} as ${changes.inStock ? 'in stock' : 'out of stock'}`)
+    : `Edited ${before.name}`;
+  return {
+    entry: {
+      action, area: price ? 'prices' as const : action === 'stock_changed' || action === 'availability_changed' ? 'stock' as const : 'products' as const,
+      productId: before.id, productName: before.name, summary, before: list(before), after: list(changes),
+      ...(stock ? { quantity: changes.stockCount! - before.stockCount } : {}),
+    },
+    tellOwner: price || (action === 'stock_changed' && isBigStockChange(before.stockCount, changes.stockCount!)),
+  };
+}
+
+// The database checks each product against its own line, and allows about twenty look-ups in one write.
+const PRICES_PER_WRITE = 10;
 
 /**
  * Sets the selling price (SP) of many products at once, in batches. Each change is written to price
@@ -957,18 +1098,34 @@ export async function setSellingPrices(changes: { product: Product; price: numbe
     if (c.price !== null && (!Number.isFinite(c.price) || c.price <= 0)) throw new OperationError('Enter a selling price above 0, or leave it blank.');
   }
   const todo = changes.filter(c => (c.price === null ? hasPrice(c.product) : c.price !== c.product.price || c.product.needsPrice));
-  for (let i = 0; i < todo.length; i += 200) {
+  const single = todo.length === 1;
+  const tellOwner = actor.role === 'acting';
+  const save = async (part: typeof todo) => {
     const batch = writeBatch(db);
     const at = nowIso();
-    for (const { product, price } of todo.slice(i, i + 200)) {
+    for (const { product, price } of part) {
       const newPrice = price === null ? 0 : Math.round(price);
-      batch.update(doc(db, 'products', product.id), { price: newPrice, needsPrice: price === null, updatedAt: at });
+      const words = (n: number) => (n > 0 ? money(n) : 'no price');
+      const activityId = recordActivity(batch, actor, {
+        action: 'price_changed', area: 'prices', productId: product.id, productName: product.name,
+        summary: `Changed the price of ${product.name} from ${words(product.needsPrice ? 0 : product.price)} to ${words(newPrice)}`,
+        before: words(product.needsPrice ? 0 : product.price), after: words(newPrice),
+      }, { tellOwner: tellOwner && single });
+      batch.update(doc(db, 'products', product.id), { price: newPrice, needsPrice: price === null, updatedAt: at, activityId });
       if (newPrice !== product.price) {
         const ref = doc(collection(db, 'priceHistory'));
-        batch.set(ref, { id: ref.id, productId: product.id, productName: product.name, oldPrice: product.price, newPrice, by: actor.uid, byName: actor.name, at });
+        batch.set(ref, { id: ref.id, productId: product.id, productName: product.name, oldPrice: product.price, newPrice, ...signedBy(actor), at });
       }
     }
     await batch.commit();
+  };
+  const parts = Array.from({ length: Math.ceil(todo.length / PRICES_PER_WRITE) }, (_, i) => todo.slice(i * PRICES_PER_WRITE, (i + 1) * PRICES_PER_WRITE));
+  await attempt(actor, { action: 'price_changed', area: 'prices', summary: `Change the price of ${single ? todo[0].product.name : `${todo.length} products`}`, ...(single ? { productId: todo[0].product.id, productName: todo[0].product.name } : {}) }, async () => {
+    for (let i = 0; i < parts.length; i += 4) await Promise.all(parts.slice(i, i + 4).map(save));
+  });
+  // One alert for the whole list, not one for every product.
+  if (tellOwner && todo.length > 1) {
+    await recordAlone(actor, { action: 'price_changed', area: 'prices', summary: `Changed the prices of ${todo.length} products` }, { tellOwner: true }).catch(err => console.error('Price alert', err));
   }
   return todo.length;
 }
@@ -1000,7 +1157,7 @@ async function ensureCategoriesSaved(current: Category[], saved: boolean) {
   await batch.commit();
 }
 
-export async function createCategory(label: string, current: Category[], saved: boolean): Promise<Category> {
+export async function createCategory(label: string, current: Category[], saved: boolean, actor: Actor): Promise<Category> {
   const name = cleanLabel(label);
   if (current.some(c => c.label.toLowerCase() === name.toLowerCase())) throw new OperationError(`There is already a category called "${name}".`);
   await ensureCategoriesSaved(current, saved);
@@ -1008,19 +1165,26 @@ export async function createCategory(label: string, current: Category[], saved: 
   if (id === UNCATEGORIZED || id === 'all' || current.some(c => c.id === id)) id = `${id}-${Date.now().toString(36)}`;
   const at = nowIso();
   const category: Category = { id, label: name, order: Math.max(0, ...current.map(c => c.order)) + 10, createdAt: at, updatedAt: at };
-  await setDoc(doc(db, 'categories', id), category);
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'categories', id), category);
+  recordActivity(batch, actor, { action: 'category_changed', area: 'products', summary: `Created the category ${name}`, after: name });
+  await batch.commit();
   return category;
 }
 
-export async function renameCategory(id: string, label: string, current: Category[], saved: boolean): Promise<void> {
+export async function renameCategory(id: string, label: string, current: Category[], saved: boolean, actor: Actor): Promise<void> {
   const name = cleanLabel(label);
   if (current.some(c => c.id !== id && c.label.toLowerCase() === name.toLowerCase())) throw new OperationError(`There is already a category called "${name}".`);
   await ensureCategoriesSaved(current, saved);
-  await setDoc(doc(db, 'categories', id), { label: name, updatedAt: nowIso() }, { merge: true });
+  const before = current.find(c => c.id === id)?.label;
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'categories', id), { label: name, updatedAt: nowIso() }, { merge: true });
+  recordActivity(batch, actor, { action: 'category_changed', area: 'products', summary: `Renamed the category ${before} to ${name}`, before, after: name });
+  await batch.commit();
 }
 
 /** Moves a category one place up or down in the shop's list. */
-export async function moveCategory(id: string, direction: -1 | 1, current: Category[], saved: boolean): Promise<void> {
+export async function moveCategory(id: string, direction: -1 | 1, current: Category[], saved: boolean, actor: Actor): Promise<void> {
   const i = current.findIndex(c => c.id === id);
   const j = i + direction;
   if (i < 0 || j < 0 || j >= current.length) return;
@@ -1031,17 +1195,28 @@ export async function moveCategory(id: string, direction: -1 | 1, current: Categ
   const reordered = [...current];
   [reordered[i], reordered[j]] = [reordered[j], reordered[i]];
   reordered.forEach((c, k) => batch.set(doc(db, 'categories', c.id), { order: (k + 1) * 10, updatedAt: at }, { merge: true }));
+  recordActivity(batch, actor, {
+    action: 'category_changed', area: 'products', summary: `Moved the category ${current[i].label} ${direction < 0 ? 'up' : 'down'}`, before: `Place ${i + 1}`, after: `Place ${j + 1}`,
+  });
   await batch.commit();
 }
 
 
 /** Puts products into a category (in batches, so hundreds of products can be moved at once). */
-export async function moveProductsToCategory(productIds: string[], categoryId: string): Promise<void> {
+export async function moveProductsToCategory(products: Pick<Product, 'id' | 'name'>[], category: { id: string; label: string }, actor: Actor): Promise<void> {
   const at = nowIso();
-  for (let i = 0; i < productIds.length; i += 400) {
+  for (let i = 0; i < products.length; i += 400) {
     const batch = writeBatch(db);
-    for (const id of productIds.slice(i, i + 400)) batch.update(doc(db, 'products', id), { category: categoryId, updatedAt: at });
-    await batch.commit();
+    const part = products.slice(i, i + 400);
+    const entry = {
+      action: 'category_moved', area: 'products' as const, ...(part.length === 1 ? { productId: part[0].id, productName: part[0].name } : {}),
+      summary: `Moved ${part.length === 1 ? part[0].name : `${part.length} products`} to ${category.label}`, before: part.map(p => p.name).join(', '), after: category.label,
+    };
+    await attempt(actor, entry, () => {
+      const activityId = recordActivity(batch, actor, entry);
+      for (const p of part) batch.update(doc(db, 'products', p.id), { category: category.id, updatedAt: at, activityId });
+      return batch.commit();
+    });
   }
 }
 
@@ -1049,11 +1224,15 @@ export async function moveProductsToCategory(productIds: string[], categoryId: s
  * Deletes a category. Its products are moved to another category (or Uncategorized) first, so no
  * product is ever lost or left pointing at a category that no longer exists.
  */
-export async function deleteCategory(id: string, productIds: string[], moveTo: string, current: Category[], saved: boolean): Promise<void> {
-  if (moveTo === id) throw new OperationError('Choose a different category for its products.');
+export async function deleteCategory(id: string, products: Pick<Product, 'id' | 'name'>[], moveTo: { id: string; label: string }, current: Category[], saved: boolean, actor: Actor): Promise<void> {
+  if (moveTo.id === id) throw new OperationError('Choose a different category for its products.');
   await ensureCategoriesSaved(current, saved);
-  await moveProductsToCategory(productIds, moveTo);
-  await deleteDoc(doc(db, 'categories', id));
+  await moveProductsToCategory(products, moveTo, actor);
+  const label = current.find(c => c.id === id)?.label ?? id;
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'categories', id));
+  recordActivity(batch, actor, { action: 'category_changed', area: 'products', summary: `Deleted the category ${label}`, before: `${label}, ${products.length} products`, after: `Products moved to ${moveTo.label}` });
+  await batch.commit();
 }
 
 // ---------------------------------------------------------------------------
@@ -1119,6 +1298,7 @@ export async function importProducts(plan: ImportPlan, actor: Actor, source = 'q
   let written = 0;
   for (let i = 0; i < plan.toAdd.length; i += 200) {
     const batch = writeBatch(db);
+    const activityId = recordActivity(batch, actor, { action: 'product_added', area: 'products', summary: `Imported ${plan.toAdd.slice(i, i + 200).length} products from a file` });
     for (const row of plan.toAdd.slice(i, i + 200)) {
       const id = importProductId(row.name);
       const priced = typeof row.regularPrice === 'number' && row.regularPrice > 0;
@@ -1137,10 +1317,22 @@ export async function importProducts(plan: ImportPlan, actor: Actor, source = 'q
         source,
         ...(priced ? {} : { needsPrice: true }),
       };
-      batch.set(doc(db, 'products', id), { ...product, createdAt: at, updatedAt: at, stockUpdatedAt: at });
+      batch.set(doc(db, 'products', id), { ...product, activityId, createdAt: at, updatedAt: at, stockUpdatedAt: at });
       written++;
     }
     await batch.commit();
   }
   return written;
+}
+
+/** Lets a customer use their account, or stops them (staff with the normal customers permission). */
+export async function setCustomerActive(customer: Pick<UserProfile, 'id' | 'name'>, active: boolean, actor: Actor): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'users', customer.id), { status: active ? 'active' : 'deactivated', updatedAt: nowIso() });
+  recordActivity(batch, actor, {
+    action: active ? 'customer_reactivated' : 'customer_deactivated', area: 'customers', customerName: customer.name,
+    summary: `${active ? 'Reactivated' : 'Deactivated'} the customer account of ${customer.name}`,
+    before: active ? 'Deactivated' : 'Active', after: active ? 'Active' : 'Deactivated',
+  });
+  await batch.commit();
 }

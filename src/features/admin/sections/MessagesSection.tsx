@@ -156,7 +156,7 @@ const StatusChip: React.FC<{ c: Conversation }> = ({ c }) => {
 };
 
 const ConversationPanel: React.FC<{ id: string; team: CareMember[]; onBack: () => void; onOpen: (id: string) => void }> = ({ id, team, onBack, onOpen }) => {
-  const { staffUser, runAction, allProducts, storeProfile } = useApp();
+  const { staffUser, actor, runAction, allProducts, storeProfile } = useApp();
   // Watched by itself, so it stays open when it moves between tabs.
   const [c, setC] = useState<Conversation | null>(null);
   const [failed, setFailed] = useState(false);
@@ -180,22 +180,22 @@ const ConversationPanel: React.FC<{ id: string; team: CareMember[]; onBack: () =
     : `${product.needsPrice ? 'No price yet' : `${formatMoney(product.price, storeProfile.currencySymbol)} per ${wholesaleUnitOf(product).toLowerCase()}`} · ${product.active === false ? 'not on sale' : product.inStock && product.stockCount > 0 ? `${formatUnits(product.stockCount)} in stock` : 'out of stock'}`;
 
   const reply = async (text: string) => {
-    if (!staffUser) return false;
+    if (!actor) return false;
     const messageId = newSupportId();
-    return Boolean(await runAction(() => sendAsStaff(staffUser, c, { messageId, text }, !c.assignedTo).then(() => true)));
+    return Boolean(await runAction(() => sendAsStaff(actor, c, { messageId, text }, !c.assignedTo).then(() => true)));
   };
   const assign = async (to: string) => {
-    if (!staffUser) return;
+    if (!staffUser || !actor) return;
     const member = team.find(m => m.id === to) ?? null;
     if (to && !member) return;
     setBusy(true);
-    await runAction(() => assignConversation(c.id, member, staffUser.id), member ? `Given to ${member.id === staffUser.id ? 'you' : member.name}` : 'Open to everyone in customer care');
+    await runAction(() => assignConversation(c, member, actor), member ? `Given to ${member.id === staffUser.id ? 'you' : member.name}` : 'Open to everyone in customer care');
     setBusy(false);
   };
   const setStatus = async (status: Conversation['status']) => {
-    if (!staffUser) return;
+    if (!actor) return;
     setBusy(true);
-    await runAction(() => setConversationStatus(c.id, status, staffUser.id), status === 'resolved' ? 'Marked as resolved' : 'Conversation reopened');
+    await runAction(() => setConversationStatus(c, status, actor), status === 'resolved' ? 'Marked as resolved' : 'Conversation reopened');
     setBusy(false);
   };
 
