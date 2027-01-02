@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
-import { Ban, CheckCircle2, History, KeyRound, ListChecks, Loader2, Pencil, UserCheck, UserX } from 'lucide-react';
+import { Ban, CheckCircle2, History, IdCard, KeyRound, ListChecks, Loader2, Pencil, UserCheck, UserX } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
-import { AccountStatus, AdminPermission, ALL_ADMIN_PERMISSIONS, staffRoleLabel, UserProfile } from '../../../types';
+import { AccountStatus, AdminPermission, ALL_ADMIN_PERMISSIONS, rolesOf, STAFF_ROLES, UserProfile } from '../../../types';
 import { revokeDelegation, setStaffSuspended } from '../../../services/delegation';
 import { isOnline } from '../../../services/staffSessions';
 import { ACTING_LABEL, delegationState, formatMs, permissionLabel, staffIdOf, timeLeft } from '../../../utils/delegation';
@@ -14,6 +14,7 @@ export const AREA_NAMES: Record<AdminPermission, string> = {
 };
 
 export interface StaffActions {
+  profile: (s: UserProfile) => void;
   edit: (s: UserProfile) => void;
   permissions: (s: UserProfile) => void;
   appoint: (s: UserProfile) => void;
@@ -28,7 +29,6 @@ export const StaffTable: React.FC<{ staff: UserProfile[]; lastLogin: Map<string,
     return {
       state,
       online: s.status === 'active' && isOnline(office.sessions.get(s.id), now),
-      position: state === 'active' ? ACTING_LABEL : staffRoleLabel(s),
       login: lastLogin.has(s.id) ? formatDateTime(lastLogin.get(s.id)!) : 'Never',
       expiry: state === 'active' || state === 'scheduled' ? formatMs(s.delegation!.endsAt) : '—',
     };
@@ -40,7 +40,7 @@ export const StaffTable: React.FC<{ staff: UserProfile[]; lastLogin: Map<string,
         <table className="w-full text-xs">
           <thead>
             <tr className="text-left text-[11px] text-slate-500 border-b border-slate-200">
-              {['Staff name', 'Staff ID', 'Position', 'Account status', 'Current access', 'Permissions', 'Last login', 'Access expiry'].map(h => <th key={h} className="px-2 first:pl-4 last:pr-4 py-2 font-semibold">{h}</th>)}
+              {['Staff name', 'Staff ID', 'Roles', 'Account status', 'Current access', 'Permissions', 'Last login', 'Access expiry'].map(h => <th key={h} className="px-2 first:pl-4 last:pr-4 py-2 font-semibold">{h}</th>)}
             </tr>
           </thead>
           {staff.map(s => {
@@ -48,9 +48,9 @@ export const StaffTable: React.FC<{ staff: UserProfile[]; lastLogin: Map<string,
             return (
               <tbody key={s.id} className={`border-b border-slate-100 ${r.state === 'active' ? 'bg-amber-50/50' : ''}`}>
                 <tr className="align-top">
-                  <td className="pl-4 pr-2 pt-3"><p className="text-sm font-bold text-slate-900">{s.name}</p><Presence on={r.online} /></td>
+                  <td className="pl-4 pr-2 pt-3"><button type="button" onClick={() => actions.profile(s)} className="text-sm font-bold text-slate-900 text-left hover:underline">{s.name}</button><Presence on={r.online} /></td>
                   <td className="px-2 pt-3 font-mono text-slate-600">{staffIdOf(s.id)}</td>
-                  <td className="px-2 pt-3 font-semibold">{r.position}</td>
+                  <td className="px-2 pt-3 max-w-[190px]"><RoleChips staff={s} acting={r.state === 'active'} /></td>
                   <td className="px-2 pt-3"><StatusChip status={s.status} /></td>
                   <td className="px-2 pt-3"><AccessChip state={r.state} /></td>
                   <td className="px-2 pt-3 max-w-[220px]"><Permissions s={s} acting={r.state === 'active' || r.state === 'scheduled'} /></td>
@@ -70,9 +70,10 @@ export const StaffTable: React.FC<{ staff: UserProfile[]; lastLogin: Map<string,
           return (
             <li key={s.id} className={`p-3.5 rounded-2xl border ${r.state === 'active' ? 'border-amber-300 bg-amber-50/60' : 'border-slate-200'}`}>
               <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0"><p className="text-sm font-extrabold text-slate-900">{s.name}</p><p className="text-xs text-slate-600">{r.position} · <span className="font-mono">{staffIdOf(s.id)}</span></p><Presence on={r.online} /></div>
+                <div className="min-w-0"><button type="button" onClick={() => actions.profile(s)} className="text-sm font-extrabold text-slate-900 text-left">{s.name}</button><p className="text-xs text-slate-600 font-mono">{staffIdOf(s.id)}</p><Presence on={r.online} /></div>
                 <div className="flex flex-col items-end gap-1 shrink-0"><StatusChip status={s.status} /><AccessChip state={r.state} /></div>
               </div>
+              <div className="mt-2.5"><RoleChips staff={s} acting={r.state === 'active'} /></div>
               <dl className="grid grid-cols-2 gap-2 my-3 text-xs">
                 <div><dt className="text-[11px] text-slate-500">Last login</dt><dd className="font-semibold">{r.login}</dd></div>
                 <div><dt className="text-[11px] text-slate-500">Access expiry</dt><dd className="font-semibold">{r.expiry}</dd></div>
@@ -94,8 +95,9 @@ const RowButtons: React.FC<{ s: UserProfile; state: ReturnType<typeof delegation
   const temporary = state === 'active' || state === 'scheduled';
   return (
     <div className="flex flex-wrap gap-1.5">
+      <Btn small onClick={() => actions.profile(s)}><IdCard className="w-3.5 h-3.5" /> View Profile</Btn>
+      <Btn small onClick={() => actions.permissions(s)}><ListChecks className="w-3.5 h-3.5" /> Edit Roles</Btn>
       <Btn small onClick={() => actions.edit(s)}><Pencil className="w-3.5 h-3.5" /> Edit Staff</Btn>
-      <Btn small onClick={() => actions.permissions(s)}><ListChecks className="w-3.5 h-3.5" /> Assign Permissions</Btn>
       {!suspended && <Btn small tone={temporary ? 'secondary' : 'primary'} onClick={() => actions.appoint(s)}><UserCheck className="w-3.5 h-3.5" /> {temporary ? 'Change or extend access' : 'Appoint Acting Admin'}</Btn>}
       <Btn small onClick={() => actions.activity(s)}><History className="w-3.5 h-3.5" /> View Activity</Btn>
       {suspended
@@ -151,6 +153,19 @@ const SuspendDialog: React.FC<{ staff: UserProfile; onClose: () => void }> = ({ 
         }}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Ban className="w-4 h-4" />} Suspend account</Btn>
       </div>
     </Modal>
+  );
+};
+
+/** Every role a person holds. */
+export const RoleChips: React.FC<{ staff: UserProfile; acting?: boolean }> = ({ staff, acting }) => {
+  const roles = STAFF_ROLES.filter(r => rolesOf(staff).includes(r.id));
+  const chip = 'inline-block text-[11px] font-bold px-2 py-0.5 rounded-lg whitespace-nowrap';
+  return (
+    <span className="flex flex-wrap gap-1">
+      {acting && <span className={`${chip} bg-amber-400 text-amber-950`}>{ACTING_LABEL}</span>}
+      {roles.map(r => <span key={r.id} className={`${chip} bg-emerald-100 text-emerald-900`}>{r.label}</span>)}
+      {roles.length === 0 && <span className={`${chip} bg-slate-100 text-slate-700`}>Custom access</span>}
+    </span>
   );
 };
 

@@ -19,8 +19,9 @@ import { releaseDevice } from './push';
 import { leaveDesk } from './supportDesk';
 import { closeSession, countFailedSignIn, deviceSummary, markReauthentication } from './staffSessions';
 import { Actor, recordActivity } from './activity';
-import { AccountStatus, AdminPermission, DeliveryAddress, LoginActivity, StaffRole, staffRoleLabel, UserProfile, UserRole } from '../types';
+import { AccountStatus, AdminPermission, DeliveryAddress, JobRole, LoginActivity, rolesOf, UserProfile, UserRole } from '../types';
 import { isLikelyEmail, normalizePhone, nowIso } from '../utils/format';
+import { accessWords } from '../utils/roles';
 
 /** The business owner's Google account; the database rules recognise it for first-time setup. */
 export const BOOTSTRAP_OWNER_EMAIL = 'oyeyemiallen@gmail.com';
@@ -267,7 +268,7 @@ async function recordStaffLogin(profile: UserProfile, method: LoginActivity['met
     uid: profile.id,
     name: profile.name,
     role: profile.role,
-    ...(profile.staffRole ? { staffRole: profile.staffRole } : {}),
+    ...(profile.role === 'admin' ? { staffRoles: rolesOf(profile) } : {}),
     method,
     at: nowIso(),
     device: deviceSummary(),
@@ -286,7 +287,7 @@ export interface NewStaffAccount {
   email: string;
   phone?: string;
   username?: string;
-  staffRole: StaffRole;
+  staffRoles: JobRole[];
   permissions: AdminPermission[];
   status: AccountStatus;
 }
@@ -324,7 +325,7 @@ export async function createStaffAccount(input: NewStaffAccount, owner: Actor): 
     savedAddresses: [],
     favoriteProductIds: [],
     permissions: input.permissions,
-    staffRole: input.staffRole,
+    staffRoles: input.staffRoles,
     createdAt,
     updatedAt: createdAt,
     createdBy: owner.uid,
@@ -334,7 +335,7 @@ export async function createStaffAccount(input: NewStaffAccount, owner: Actor): 
   batch.set(doc(db, 'users', newUid), profile);
   recordActivity(batch, owner, {
     action: 'staff_added', area: 'staff', staffId: newUid, staffName: profile.name, summary: `Created a staff account for ${profile.name}`,
-    after: `${staffRoleLabel(profile)}: ${input.permissions.join(', ')}`,
+    after: accessWords({ roles: input.staffRoles, permissions: input.permissions }),
   });
   await batch.commit();
   if (username) {

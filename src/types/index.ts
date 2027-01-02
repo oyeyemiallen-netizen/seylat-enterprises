@@ -142,30 +142,30 @@ export type AdminPermission = 'orders' | 'payments' | 'discounts' | 'products' |
 export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = ['orders', 'payments', 'discounts', 'products', 'inventory', 'customers', 'reports', 'support', 'announcements'];
 
 /**
- * Job roles for staff (stored as role 'admin' plus staffRole). Each role is a preset of permissions;
- * the owner can still tick or untick individual areas, which makes the role "custom".
+ * Job roles for staff (stored as role 'admin' plus staffRoles). One person can hold several: their access is
+ * everything those roles include, and the owner can still tick or untick single areas. `permissions` on the
+ * profile is the result, and it is what the database checks.
  */
-export type StaffRole = 'manager' | 'sales' | 'inventory' | 'support' | 'custom';
+export type JobRole = 'manager' | 'sales' | 'inventory' | 'support';
+/** 'custom': access given area by area, outside any job role. */
+export type StaffRole = JobRole | 'custom';
 
-export const STAFF_ROLES: { id: Exclude<StaffRole, 'custom'>; label: string; summary: string; permissions: AdminPermission[] }[] = [
-  { id: 'manager', label: 'Admin / Manager', summary: 'Orders, payment confirmation, discounts, products and prices, inventory, customers and reports.', permissions: ['orders', 'payments', 'discounts', 'products', 'inventory', 'customers', 'reports'] },
-  { id: 'sales', label: 'Sales staff', summary: 'Views and processes customer orders and sees the customer details needed for them.', permissions: ['orders', 'customers'] },
-  { id: 'inventory', label: 'Inventory staff', summary: 'Updates stock, records stock movements and sees low-stock alerts.', permissions: ['inventory'] },
-  { id: 'support', label: 'Customer care staff', summary: 'Reads and answers customer messages. No orders, sales figures, payments or stock control.', permissions: ['support'] },
+// Private business figures ('reports') are in none of them: the owner ticks those separately.
+export const STAFF_ROLES: { id: JobRole; label: string; summary: string; permissions: AdminPermission[] }[] = [
+  { id: 'manager', label: 'Admin / Manager', summary: 'Manages orders, confirms payments, gives discounts, manages products and prices, and manages customers.', permissions: ['orders', 'payments', 'discounts', 'products', 'customers'] },
+  { id: 'sales', label: 'Sales staff', summary: 'Views and processes orders, sees the customer details needed for them, and messages customers about their orders.', permissions: ['orders', 'customers'] },
+  { id: 'inventory', label: 'Inventory staff', summary: 'Updates stock, records incoming goods, sees stock movements and low-stock alerts, and shows or hides products.', permissions: ['inventory'] },
+  { id: 'support', label: 'Customer care staff', summary: 'Answers customer messages and complaints, with the customer and order details they are about.', permissions: ['support'] },
 ];
 
-export const staffRoleLabel = (p: Pick<UserProfile, 'role' | 'staffRole'>) =>
+/** The job roles a staff member holds. Accounts made before people could hold several have one, in staffRole. */
+export const rolesOf = (p: { staffRoles?: JobRole[]; staffRole?: StaffRole }): JobRole[] =>
+  p.staffRoles ?? (p.staffRole && p.staffRole !== 'custom' ? [p.staffRole] : []);
+
+export const staffRoleLabel = (p: Pick<UserProfile, 'role' | 'staffRole' | 'staffRoles'>) =>
   p.role === 'owner' ? 'Owner'
   : p.role === 'customer' ? 'Customer'
-  : STAFF_ROLES.find(r => r.id === p.staffRole)?.label ?? 'Admin (custom access)';
-
-/** Matches a set of permissions to a preset role, or "custom". Messaging and announcing to customers can be added to any role. */
-export const roleForPermissions = (perms: AdminPermission[]): StaffRole => {
-  const extras: AdminPermission[] = ['support', 'announcements'];
-  const job = perms.filter(p => !extras.includes(p));
-  const wanted = job.length ? job : perms;
-  return STAFF_ROLES.find(r => r.permissions.length === wanted.length && r.permissions.every(p => wanted.includes(p)))?.id ?? 'custom';
-};
+  : STAFF_ROLES.filter(r => rolesOf(p).includes(r.id)).map(r => r.label).join(', ') || 'Custom access';
 
 /** One thing an Acting Admin can be allowed to do. The database rules hold the same list (delegable()). */
 export type DelegatedPermission =
@@ -190,7 +190,7 @@ export interface ActiveDelegation {
 export interface DelegationRecord extends ActiveDelegation {
   staffId: string;
   staffName: string;
-  staffRole?: StaffRole;
+  staffRoles?: JobRole[];
   /** 'active' also covers one that has not started, or has just run out and is not closed yet. */
   status: 'active' | 'revoked' | 'expired' | 'replaced';
   createdAt: number;
@@ -203,8 +203,11 @@ export interface DelegationRecord extends ActiveDelegation {
   reviewedAt?: number;
 }
 
-/** What a person was acting as when they did something. */
-export type StaffPosition = 'owner' | 'acting' | StaffRole;
+/**
+ * What a person was working as when they did something: the one of their job roles it belongs to. 'staff' is for
+ * things that belong to no single role, such as signing in.
+ */
+export type StaffPosition = 'owner' | 'acting' | 'staff' | StaffRole;
 
 export type ActivityArea = 'orders' | 'payments' | 'delivery' | 'stock' | 'products' | 'prices' | 'customers' | 'messages' | 'staff' | 'security' | 'settings';
 
@@ -262,6 +265,8 @@ export interface LoginActivity {
   uid: string;
   name: string;
   role: UserRole;
+  staffRoles?: JobRole[];
+  /** On sign-ins from before people could hold several roles. */
   staffRole?: StaffRole;
   method: 'password' | 'google';
   at: string;
@@ -287,7 +292,9 @@ export interface UserProfile {
   updatedAt?: string;
   /** Admins only: the areas they may manage. Owners have every permission. */
   permissions?: AdminPermission[];
-  /** Admins only: their job role (a preset of permissions). */
+  /** Admins only: their job roles. `permissions` holds everything these include, and any single areas added. */
+  staffRoles?: JobRole[];
+  /** Admins only: the one role of an account made before people could hold several. Read through rolesOf(). */
   staffRole?: StaffRole;
   /** Admins only: temporary Acting Admin access, set by the owner. Missing when there is none. */
   delegation?: ActiveDelegation;
@@ -713,6 +720,7 @@ export interface SupportAgent {
 export interface SupportMessage {
   id: string;
   from: SupportSide;
+  senderId: string;
   senderName: string;
   text: string;
   at: number;

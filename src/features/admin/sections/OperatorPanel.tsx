@@ -3,7 +3,7 @@ import { ChevronDown, Clock, History, MonitorSmartphone, ShieldCheck, TriangleAl
 import { useApp } from '../../../context/AppContext';
 import { UserProfile } from '../../../types';
 import { isOnline } from '../../../services/staffSessions';
-import { ACTING_LABEL, delegationState, formatMs, OWNER_LABEL, PERMISSION_GROUPS, positionLabel, positionOf, timeLeft } from '../../../utils/delegation';
+import { ACTING_LABEL, delegationState, formatMs, OWNER_LABEL, PERMISSION_GROUPS, personLabel, timeLeft } from '../../../utils/delegation';
 import { Fact } from './AppointModal';
 import { RevokeDialog } from './StaffTable';
 import { Btn, Modal } from './ui';
@@ -54,13 +54,12 @@ export const OperatorPanel: React.FC<{ onActivity: (staffId: string) => void }> 
 
   const helpers = isOwner ? office.staff.filter(s => s.status === 'active' && ['active', 'scheduled'].includes(delegationState(s.delegation, now))) : [];
   const scheduled = !isOwner && delegationState(staffUser.delegation, now) === 'scheduled' ? staffUser.delegation! : null;
-  const position = positionOf(staffUser, now);
 
   return (
     <section aria-label="Current operator" className="mb-4 space-y-2">
       <p className="px-3.5 min-h-[40px] py-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-700 flex flex-wrap items-center gap-x-2">
         <span className="w-2 h-2 rounded-full bg-emerald-600" aria-hidden="true" />
-        <span>Current operator: <strong className="text-slate-950">{staffUser.name}</strong> · {position === 'customer' ? '' : positionLabel(position)}</span>
+        <span>Current operator: <strong className="text-slate-950">{staffUser.name}</strong> · {personLabel(staffUser, now)}</span>
         {scheduled && <span className="text-amber-900 font-semibold">· Your {ACTING_LABEL} access starts {formatMs(scheduled.startsAt)}</span>}
       </p>
 

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Loader2, KeyRound } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
-import { positionLabel, positionOf } from '../../../utils/delegation';
+import { personLabel } from '../../../utils/delegation';
 import { describeFirebaseError } from '../../../services/firebase';
 import { StoreSettingsView } from '../../merchant/StoreSettingsView';
 import { PasswordField, FormMessage, passwordProblem } from '../../../components/FormFields';
@@ -11,10 +11,9 @@ import { AlertSettings } from '../../inbox/AlertSettings';
 
 export const SettingsSection: React.FC = () => {
   const { isOwner, can, staffUser, staffAlerts, now } = useApp();
-  const position = staffUser ? positionOf(staffUser, now) : 'customer';
   return (
     <div className="space-y-6">
-      <SectionHeader title="Settings" subtitle={`Signed in as ${staffUser?.name} (${position === 'customer' ? '' : positionLabel(position)}).${isOwner ? ' Staff accounts are in Staff Management.' : ''}`} />
+      <SectionHeader title="Settings" subtitle={`Signed in as ${staffUser?.name} (${staffUser ? personLabel(staffUser, now) : ''}).${isOwner ? ' Staff accounts are in Staff Management.' : ''}`} />
       {(isOwner || can('products')) && <div className="-mx-4 sm:-mx-6"><StoreSettingsView /></div>}
       {isOwner && <EmailSettings />}
       {staffAlerts.areas.length > 0 && <AlertSettings />}

@@ -4,7 +4,7 @@ import { Actor, recordAlone } from '../services/activity';
 import { openStatsSession, setStatsPassword, STATS_IDLE_MINUTES, statsLockRef, StatsLockConfig, StatsSession } from '../services/statsLock';
 
 export interface StatsLock {
-  /** The owner, or an admin with payments or reports access. Nobody else can unlock, even with the password. */
+  /** The owner, or an admin given the private business figures. Nobody else can unlock, even with the password. */
   eligible: boolean;
   /** loading, or 'unavailable' while the database does not have the lock's rules yet. */
   status: 'loading' | 'unset' | 'set' | 'unavailable';

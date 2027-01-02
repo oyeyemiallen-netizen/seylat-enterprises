@@ -16,13 +16,19 @@ import { ms } from './time';
  * conversations/{id} holds who it is with, what it is about, its status and a summary of the last message.
  * conversations/{id}/messages/{id} holds the messages, which can never be changed or removed. A message and the
  * conversation summary are always written together, and the database rules refuse one without the other.
- * Customers reach only their own conversations; staff need the "support" permission.
+ * Customers reach only their own conversations. Staff with the "support" permission reach them all; staff who
+ * handle orders reach only the ones about an order.
  */
 export const MAX_MESSAGE_LENGTH = 2000;
 
 const conversations = () => collection(db, 'conversations');
 const conversationRef = (id: string) => doc(db, 'conversations', id);
 const messageRef = (conversationId: string, id: string) => doc(db, 'conversations', conversationId, 'messages', id);
+
+/** Which conversations a staff member may open. The database rules hold the same list of topics. */
+export type ChatScope = 'all' | 'orders';
+const ORDER_TOPICS: SupportTopic[] = ['order', 'payment', 'delivery'];
+const within = (scope: ChatScope) => (scope === 'orders' ? [where('topic', 'in', ORDER_TOPICS)] : []);
 
 /** An id chosen before sending, and kept for retries, so sending twice can never create two messages. */
 export const newSupportId = () => doc(conversations()).id;
@@ -65,12 +71,19 @@ export const watchCustomerConversations = (customerId: string, onData: (c: Conve
   onSnapshot(query(conversations(), where('customerId', '==', customerId)), s => onData(newestFirst(s.docs.map(toConversation))), onError);
 
 /** Every conversation that is not resolved, live (staff). */
-export const watchOpenConversations = (onData: (c: Conversation[]) => void, onError: OnError) =>
-  onSnapshot(query(conversations(), where('status', '==', 'open')), s => onData(newestFirst(s.docs.map(toConversation))), onError);
+export const watchOpenConversations = (scope: ChatScope, onData: (c: Conversation[]) => void, onError: OnError) =>
+  onSnapshot(query(conversations(), where('status', '==', 'open'), ...within(scope)), s => onData(newestFirst(s.docs.map(toConversation))), onError);
 
-/** The most recent conversations whatever their status (staff history). */
-export const watchRecentConversations = (max: number, onData: (c: Conversation[]) => void, onError: OnError) =>
-  onSnapshot(query(conversations(), orderBy('lastAt', 'desc'), limit(max)), s => onData(s.docs.map(toConversation)), onError);
+/** The most recent conversations whatever their status (staff history). Order staff get theirs in one go. */
+export const watchRecentConversations = (scope: ChatScope, max: number, onData: (c: Conversation[]) => void, onError: OnError) =>
+  onSnapshot(
+    scope === 'all' ? query(conversations(), orderBy('lastAt', 'desc'), limit(max)) : query(conversations(), ...within(scope), limit(500)),
+    s => onData(newestFirst(s.docs.map(toConversation))), onError
+  );
+
+/** One customer's conversations that this staff member may open, live. */
+export const watchConversationsWith = (customerId: string, scope: ChatScope, onData: (c: Conversation[]) => void, onError: OnError) =>
+  onSnapshot(query(conversations(), where('customerId', '==', customerId), ...within(scope)), s => onData(newestFirst(s.docs.map(toConversation))), onError);
 
 /** One conversation, live. */
 export const watchConversation = (id: string, onData: (c: Conversation) => void, onError: OnError) =>
@@ -83,7 +96,7 @@ export const watchMessages = (conversationId: string, max: number, onData: (m: S
     { includeMetadataChanges: true }, // so "Sending…" turns into "Sent" once the server has it
     s => onData(s.docs.map(d => {
       const m = d.data({ serverTimestamps: 'estimate' });
-      return { id: d.id, from: m.from, senderName: m.senderName, text: m.text, at: ms(m.at) ?? Date.now(), product: m.product, order: m.order, pending: d.metadata.hasPendingWrites };
+      return { id: d.id, from: m.from, senderId: m.senderId, senderName: m.senderName, text: m.text, at: ms(m.at) ?? Date.now(), product: m.product, order: m.order, pending: d.metadata.hasPendingWrites };
     })),
     onError
   );
@@ -164,7 +177,8 @@ export async function sendAsCustomer(customer: UserProfile, conversationId: stri
   alertStaff(messageAlert({ messageId: out.messageId, conversationId, customerName: customer.name, text, first: false }));
 }
 
-type Talk = Pick<Conversation, 'id' | 'customerId' | 'customerName'>;
+type Talk = Pick<Conversation, 'id' | 'customerId' | 'customerName'> & { order?: SupportOrderRef };
+const aboutOrder = (c: Talk) => (c.order ? { orderId: c.order.id, orderNumber: c.order.orderNumber } : {});
 
 /** What customers see of a staff member. */
 export const firstName = (name: string) => name.trim().split(' ')[0].slice(0, 60);
@@ -178,7 +192,7 @@ export async function assignConversation(c: Talk, to: { id: string; name: string
   const batch = writeBatch(db);
   batch.update(conversationRef(c.id), assignment(to, actor.uid));
   recordActivity(batch, actor, {
-    action: 'conversation_assigned', area: 'messages', customerName: c.customerName,
+    action: 'conversation_assigned', area: 'messages', customerName: c.customerName, ...aboutOrder(c),
     summary: to ? `Gave the conversation with ${c.customerName} to ${to.name}` : `Opened the conversation with ${c.customerName} to everyone in customer care`,
   });
   await batch.commit();
@@ -187,19 +201,20 @@ export async function assignConversation(c: Talk, to: { id: string; name: string
 /**
  * Customer care replies. The customer sees the first name only. With `claim`, a conversation nobody has yet
  * becomes this person's; if a colleague took it a moment earlier, the reply is still sent and stays theirs.
+ * `fromOrder`: written on the order's own screen, as part of handling that order.
  */
-export async function sendAsStaff(actor: Actor, conversation: Talk, out: Outgoing, claim = false): Promise<void> {
+export async function sendAsStaff(actor: Actor, conversation: Talk, out: Outgoing, claim = false, fromOrder = false): Promise<void> {
   const conversationId = conversation.id;
   try {
-    await replyAsStaff(actor, conversation, out, claim);
+    await replyAsStaff(actor, conversation, out, claim, fromOrder);
   } catch (err) {
     if (!claim || (err as { code?: string })?.code !== 'permission-denied') throw err;
-    await replyAsStaff(actor, conversation, out, false);
+    await replyAsStaff(actor, conversation, out, false, fromOrder);
   }
   notifyReply(conversation.customerId, conversationId, out.messageId, out.text.trim());
 }
 
-async function replyAsStaff(actor: Actor, c: Talk, out: Outgoing, claim: boolean): Promise<void> {
+async function replyAsStaff(actor: Actor, c: Talk, out: Outgoing, claim: boolean, fromOrder: boolean): Promise<void> {
   const conversationId = c.id;
   const text = out.text.trim();
   await commitOnce(() => {
@@ -210,10 +225,33 @@ async function replyAsStaff(actor: Actor, c: Talk, out: Outgoing, claim: boolean
       ...(claim ? assignment({ id: actor.uid, name: actor.name }, actor.uid) : {}),
     });
     batch.set(messageRef(conversationId, out.messageId), messageData({ ...out, text }, 'staff', actor.uid, firstName(actor.name)));
-    // The words stay in the conversation, which only customer care can open.
-    recordActivity(batch, actor, { action: 'message_replied', area: 'messages', customerName: c.customerName, summary: `Replied to ${c.customerName} in customer messages` });
+    // The words stay in the conversation.
+    recordActivity(batch, actor, {
+      action: fromOrder ? 'order_message' : 'message_replied', area: 'messages', customerName: c.customerName, ...aboutOrder(c),
+      summary: fromOrder && c.order ? `Wrote to ${c.customerName} about order ${c.order.orderNumber}` : `Replied to ${c.customerName} in customer messages`,
+    });
     return batch.commit();
   }, conversationId, out.messageId);
+}
+
+/** Staff who handle orders write first, about one order. The customer gets it in their messages and can answer there. */
+export async function messageAboutOrder(actor: Actor, order: Order, conversationId: string, out: Outgoing): Promise<void> {
+  const text = out.text.trim();
+  await commitOnce(() => {
+    const batch = writeBatch(db);
+    batch.set(conversationRef(conversationId), {
+      id: conversationId, customerId: order.customerId, customerName: order.customerName, customerPhone: order.customerPhone, customerEmail: order.customerEmail ?? '',
+      topic: 'order', order: orderRef(order), status: 'open', createdAt: serverTimestamp(),
+      ...summary(out.messageId, 'staff', text), lastStaffAt: serverTimestamp(), customerUnread: 1, staffUnread: 0,
+    });
+    batch.set(messageRef(conversationId, out.messageId), messageData({ messageId: out.messageId, text }, 'staff', actor.uid, firstName(actor.name)));
+    recordActivity(batch, actor, {
+      action: 'order_message', area: 'messages', customerName: order.customerName, orderId: order.id, orderNumber: order.orderNumber,
+      summary: `Wrote to ${order.customerName} about order ${order.orderNumber}`,
+    });
+    return batch.commit();
+  }, conversationId, out.messageId);
+  notifyReply(order.customerId, conversationId, out.messageId, text);
 }
 
 /** The other side's messages have reached this person's app. */
@@ -228,7 +266,7 @@ export async function setConversationStatus(c: Talk, status: Conversation['statu
   const batch = writeBatch(db);
   batch.update(conversationRef(c.id), { status, statusAt: serverTimestamp(), statusBy: actor.uid });
   recordActivity(batch, actor, {
-    action: 'conversation_status', area: 'messages', customerName: c.customerName,
+    action: 'conversation_status', area: 'messages', customerName: c.customerName, ...aboutOrder(c),
     summary: `${status === 'resolved' ? 'Resolved' : 'Reopened'} the conversation with ${c.customerName}`,
     before: status === 'resolved' ? 'Open' : 'Resolved', after: status === 'resolved' ? 'Resolved' : 'Open',
   });

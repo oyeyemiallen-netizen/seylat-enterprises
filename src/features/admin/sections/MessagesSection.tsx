@@ -2,13 +2,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Loader2, Mail, MessagesSquare, Phone, RotateCcw } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
 import { Conversation } from '../../../types';
-import { assignConversation, newSupportId, sendAsStaff, setConversationStatus, watchConversation, watchCustomerConversations, watchRecentConversations } from '../../../services/support';
+import { assignConversation, newSupportId, sendAsStaff, setConversationStatus, watchConversation, watchConversationsWith, watchRecentConversations } from '../../../services/support';
 import { conversationTitle, INBOX_TABS, inInboxTab, InboxTab, shortWhen, topicLabel } from '../../../utils/support';
 import { formatUnits } from '../../../utils/purchaseOptions';
 import { formatMoney } from '../../../utils/format';
 import { wholesaleUnitOf } from '../../../utils/wholesaleUnits';
 import { AlertsCard } from '../../inbox/AlertsCard';
 import { AttachmentCard, Composer, MessageThread } from '../../support/MessageThread';
+import { OrderGlance } from './OrderChat';
 import { CareMember, Presence, useCareTeam } from './useCareTeam';
 import { Btn, EmptyState, SearchInput, SectionHeader } from './ui';
 
@@ -25,8 +26,8 @@ const EMPTY: Record<InboxTab, [string, string]> = {
 };
 
 /**
- * Customer Messages: the customer care inbox. Only the owner and staff with the "support" permission can open
- * it, and the database refuses these conversations to everyone else.
+ * Customer Messages: the customer care inbox. Staff with the "support" permission see every conversation; staff who
+ * handle orders see only the ones about an order. The database refuses the rest, and everyone else.
  */
 export const MessagesSection: React.FC<{
   /** Opens this conversation, e.g. from an alert. */
@@ -51,8 +52,8 @@ export const MessagesSection: React.FC<{
   useEffect(() => {
     if (!needsHistory) return;
     setHistoryFailed(false);
-    return watchRecentConversations(historyMax, setHistory, err => { console.error('Conversation history', err); setHistoryFailed(true); });
-  }, [needsHistory, historyMax]);
+    return watchRecentConversations(support.scope, historyMax, setHistory, err => { console.error('Conversation history', err); setHistoryFailed(true); });
+  }, [needsHistory, historyMax, support.scope]);
 
   // A search looks through every conversation, whichever list is open.
   const list = useMemo(() => {
@@ -72,7 +73,7 @@ export const MessagesSection: React.FC<{
   return (
     <div>
       <div className={selectedId ? 'hidden lg:block' : ''}>
-        <SectionHeader title="Customer messages" subtitle="Live chats from the shop. Replies reach the customer in the app straight away." />
+        <SectionHeader title="Customer messages" subtitle={`${support.scope === 'orders' ? 'Chats about orders, payments and delivery.' : 'Live chats from the shop.'} Replies reach the customer in the app straight away.`} />
         {supportDesk.available !== null && (
           <div className="mb-4 p-3 rounded-2xl bg-white border border-slate-200 shadow-sm flex flex-wrap items-center gap-3">
             <p className="flex-1 min-w-[200px] text-xs text-slate-600">
@@ -131,7 +132,7 @@ export const MessagesSection: React.FC<{
                   ))}
                 </ul>
               )}
-            {needsHistory && (history?.length ?? 0) >= historyMax && (
+            {needsHistory && support.scope === 'all' && (history?.length ?? 0) >= historyMax && (
               <button onClick={() => setHistoryMax(n => n + HISTORY_PAGE)} className="w-full min-h-[42px] text-xs font-bold text-emerald-800 border-t border-slate-100">Look further back</button>
             )}
           </div>
@@ -156,7 +157,7 @@ const StatusChip: React.FC<{ c: Conversation }> = ({ c }) => {
 };
 
 const ConversationPanel: React.FC<{ id: string; team: CareMember[]; onBack: () => void; onOpen: (id: string) => void }> = ({ id, team, onBack, onOpen }) => {
-  const { staffUser, actor, runAction, allProducts, storeProfile } = useApp();
+  const { staffUser, actor, runAction, allProducts, storeProfile, support } = useApp();
   // Watched by itself, so it stays open when it moves between tabs.
   const [c, setC] = useState<Conversation | null>(null);
   const [failed, setFailed] = useState(false);
@@ -168,8 +169,8 @@ const ConversationPanel: React.FC<{ id: string; team: CareMember[]; onBack: () =
   const [others, setOthers] = useState<Conversation[]>([]);
   useEffect(() => {
     if (!customerId) return;
-    return watchCustomerConversations(customerId, all => setOthers(all.filter(x => x.id !== id)), err => console.error('Customer history', err));
-  }, [customerId, id]);
+    return watchConversationsWith(customerId, support.scope, all => setOthers(all.filter(x => x.id !== id)), err => console.error('Customer history', err));
+  }, [customerId, id, support.scope]);
 
   if (failed) return <p role="alert" className="p-5 bg-white rounded-2xl border border-slate-200 text-xs text-rose-700">This conversation could not be opened.</p>;
   if (!c) return <p className="p-8 bg-white rounded-2xl border border-slate-200 text-center text-xs text-slate-500"><Loader2 className="w-4 h-4 animate-spin inline mr-1" /> Opening…</p>;
@@ -240,7 +241,7 @@ const ConversationPanel: React.FC<{ id: string; team: CareMember[]; onBack: () =
           </details>
         )}
         {c.product && <AttachmentCard product={c.product} note={productNote} />}
-        {c.order && <AttachmentCard order={c.order} />}
+        {c.order && <OrderGlance order={c.order} />}
       </header>
       <div className="flex-1 overflow-y-auto bg-slate-100"><MessageThread conversation={c} side="staff" /></div>
       <div className="shrink-0"><Composer placeholder={c.status === 'resolved' ? 'Reply to reopen this conversation' : 'Type your reply'} onSend={reply} /></div>

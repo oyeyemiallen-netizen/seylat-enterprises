@@ -41,7 +41,9 @@ const sessionRef = (uid: string) => doc(db, 'staffSessions', uid);
 /** How often an open app says it is still there. */
 export const HEARTBEAT_MS = 5 * 60_000;
 const isOpen = (d: StaffSession['devices'][string], now: number) => !d.closed && now - d.seenAt < 2 * HEARTBEAT_MS + 60_000;
-export const isOnline = (s: StaffSession | undefined, now: number) => Boolean(s && Object.values(s.devices).some(d => isOpen(d, now)));
+/** Where an account is open right now, the latest sign-in first. */
+export const openDevices = (s: StaffSession | undefined, now: number) => Object.values(s?.devices ?? {}).filter(d => isOpen(d, now)).sort((a, b) => b.startedAt - a.startedAt);
+export const isOnline = (s: StaffSession | undefined, now: number) => openDevices(s, now).length > 0;
 /** The other devices where this account is open right now, the latest sign-in first. */
 export const openElsewhere = (s: StaffSession | null, now: number) =>
   Object.entries(s?.devices ?? {}).filter(([id, d]) => id !== deviceId() && isOpen(d, now)).map(([, d]) => d).sort((a, b) => b.startedAt - a.startedAt);

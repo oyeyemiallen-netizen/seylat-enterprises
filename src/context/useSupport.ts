@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Conversation, SupportSide } from '../types';
-import { markDelivered, watchCustomerConversations, watchOpenConversations } from '../services/support';
+import { ChatScope, markDelivered, watchCustomerConversations, watchOpenConversations } from '../services/support';
 import { conversationTitle } from '../utils/support';
 import { raiseAlert } from '../services/alerts';
 import { wantsAlert } from '../services/alertPrefs';
@@ -8,6 +8,8 @@ import { wantsAlert } from '../services/alertPrefs';
 export interface Support {
   /** Which side this person is on, or null when messaging is not for them. */
   side: SupportSide | null;
+  /** Staff: every conversation, or only those about an order. */
+  scope: ChatScope;
   /** The customer's own conversations, or for customer care every one that is not resolved. */
   conversations: Conversation[];
   status: 'loading' | 'ready' | 'unavailable';
@@ -23,7 +25,7 @@ type Notify = (message: string, type?: 'success' | 'info' | 'alert') => void;
 const unreadOf = (c: Conversation, side: SupportSide) => (side === 'customer' ? c.customerUnread : c.staffUnread);
 
 /** Live conversations, delivery receipts and in-app notifications for customers and customer care staff. */
-export function useSupport(uid: string | undefined, side: SupportSide | null, notify: Notify): Support {
+export function useSupport(uid: string | undefined, side: SupportSide | null, scope: ChatScope, notify: Notify): Support {
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [status, setStatus] = useState<Support['status']>('loading');
   const viewing = useRef<string | null>(null);
@@ -72,8 +74,8 @@ export function useSupport(uid: string | undefined, side: SupportSide | null, no
       console.error('Conversations listener', err);
       setStatus('unavailable');
     };
-    return side === 'customer' ? watchCustomerConversations(uid, onData, onError) : watchOpenConversations(onData, onError);
-  }, [uid, side, notify]);
+    return side === 'customer' ? watchCustomerConversations(uid, onData, onError) : watchOpenConversations(scope, onData, onError);
+  }, [uid, side, scope, notify]);
 
   // Customer care: a reminder every 15 minutes while a customer has been waiting that long.
   const latest = useRef(conversations);
@@ -89,5 +91,5 @@ export function useSupport(uid: string | undefined, side: SupportSide | null, no
     return () => window.clearInterval(timer);
   }, [side, uid, notify]);
 
-  return { side, conversations, status, unread: side ? conversations.filter(c => unreadOf(c, side) > 0).length : 0, setViewing };
+  return { side, scope, conversations, status, unread: side ? conversations.filter(c => unreadOf(c, side) > 0).length : 0, setViewing };
 }

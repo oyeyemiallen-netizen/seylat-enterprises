@@ -1,46 +1,35 @@
 import React, { useMemo, useState } from 'react';
 import { UserPlus, UserCheck, Loader2, UserMinus, Mail, Crown, History, Users, KeyRound } from 'lucide-react';
 import { useApp } from '../../../context/AppContext';
-import {
-  AccountStatus, AdminPermission, ALL_ADMIN_PERMISSIONS, DelegationRecord, roleForPermissions, STAFF_ROLES, StaffRole, UserProfile,
-} from '../../../types';
+import { AccountStatus, DelegationRecord, UserProfile } from '../../../types';
 import { describeFirebaseError } from '../../../services/firebase';
-import { saveStaffAccount } from '../../../services/delegation';
+import { givesMore, saveStaffAccess, saveStaffDetails } from '../../../services/delegation';
 import { createStaffAccount, removeStaffAccess, sendStaffPasswordLink } from '../../../services/auth';
 import { formatDate, formatDateTime, isLikelyEmail } from '../../../utils/format';
 import { formatMs, permissionLabel } from '../../../utils/delegation';
+import { Access, accessOf } from '../../../utils/roles';
 import { TextField, FormMessage } from '../../../components/FormFields';
 import { Btn, Card, EmptyState, Modal, SectionHeader } from './ui';
 import { useAdmins, useLoginActivity } from './useAdminData';
-import { StaffHelp, StaffTable, StatusChip } from './StaffTable';
+import { RolePicker } from './RolePicker';
+import { StaffProfile } from './StaffProfile';
+import { StaffActions, StaffHelp, StaffTable, StatusChip } from './StaffTable';
 import { AppointModal } from './AppointModal';
 import { ActivityHistory, HistoryStart } from './ActivityHistory';
 import { SecurityPanel } from './SecurityPanel';
 import { useIdentityCheck } from './IdentityCheck';
 
-const PERMISSION_LABELS: Record<AdminPermission, string> = {
-  orders: 'Orders: view, set transport fees, process and update delivery',
-  payments: 'Payments: verify and confirm customer payments, fund tracking',
-  discounts: 'Discounts: give customers special discounts and discount orders before payment',
-  products: 'Products & prices',
-  inventory: 'Inventory: stock levels, movements, low-stock alerts',
-  customers: 'Customers: view customer details',
-  reports: 'Reports & analytics',
-  support: 'Customer care: read and answer customer messages',
-  announcements: 'Announcements & notifications: send messages to customers',
-};
-
 type Tab = 'staff' | 'history' | 'appointments' | 'security';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'staff', label: 'Staff' },
-  { id: 'history', label: 'Activity history' },
+  { id: 'history', label: 'Staff Activity History' },
   { id: 'appointments', label: 'Acting Admin record' },
   { id: 'security', label: 'Security' },
 ];
 export interface AccessView extends HistoryStart { tab: Tab }
 
 /**
- * STAFF MANAGEMENT / ADMIN DELEGATION, owner only: staff accounts and their permissions, appointing an Acting
+ * STAFF MANAGEMENT / ADMIN DELEGATION, owner only: staff accounts with one or more roles each, appointing an Acting
  * Admin for a while, everything staff have done, and sign-in security. Every change here is also enforced by the
  * database rules: only an active owner can create, change or remove staff or give access, and nobody can change
  * or remove the owner account.
@@ -53,18 +42,29 @@ export const AccessSection: React.FC<{ view?: AccessView }> = ({ view }) => {
   const [history, setHistory] = useState<HistoryStart & { n: number }>({ by: view?.by, delegationId: view?.delegationId, n: 0 });
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<{ id: string; part: 'details' | 'permissions' } | null>(null);
+  const [profileId, setProfileId] = useState<string | null>(null);
   const [appointing, setAppointing] = useState<{ person?: UserProfile } | null>(null);
 
   const lastLogin = useMemo(() => {
     const m = new Map<string, string>();
     for (const a of logins.data) if (!m.has(a.uid)) m.set(a.uid, a.at);
+    // Only the latest sign-ins are loaded; each person's own session record has their last one.
+    for (const s of office.sessions.values()) if (!m.has(s.uid) && s.signedInAt) m.set(s.uid, new Date(s.signedInAt).toISOString());
     return m;
-  }, [logins.data]);
+  }, [logins.data, office.sessions]);
 
   const staff = [...admins.data].sort((a, b) => (a.status === b.status ? a.name.localeCompare(b.name) : a.status === 'active' ? -1 : 1));
   const active = staff.filter(a => a.status === 'active');
   const edited = staff.find(a => a.id === editing?.id) ?? null;
-  const showHistory = (start: HistoryStart) => { setHistory(h => ({ ...start, n: h.n + 1 })); setTab('history'); };
+  const shown = staff.find(a => a.id === profileId) ?? null;
+  const showHistory = (start: HistoryStart) => { setHistory(h => ({ ...start, n: h.n + 1 })); setTab('history'); setProfileId(null); };
+  const actions: StaffActions = {
+    profile: s => setProfileId(s.id),
+    edit: s => setEditing({ id: s.id, part: 'details' }),
+    permissions: s => setEditing({ id: s.id, part: 'permissions' }),
+    appoint: s => setAppointing({ person: s }),
+    activity: s => showHistory({ by: s.id }),
+  };
 
   return (
     <div className="space-y-5">
@@ -102,12 +102,7 @@ export const AccessSection: React.FC<{ view?: AccessView }> = ({ view }) => {
             {admins.loading ? <p className="text-xs text-slate-500"><Loader2 className="w-3.5 h-3.5 animate-spin inline mr-1" /> Loading…</p>
               : admins.error ? <p className="text-xs text-rose-700">{admins.error}</p>
               : staff.length === 0 ? <EmptyState icon={UserPlus} title="No staff accounts yet" text="Use “Add Staff” to invite a manager, sales, inventory or customer care staff member. You can then appoint one of them as Acting Admin." />
-              : <StaffTable staff={staff} lastLogin={lastLogin} actions={{
-                  edit: s => setEditing({ id: s.id, part: 'details' }),
-                  permissions: s => setEditing({ id: s.id, part: 'permissions' }),
-                  appoint: s => setAppointing({ person: s }),
-                  activity: s => showHistory({ by: s.id }),
-                }} />}
+              : <StaffTable staff={staff} lastLogin={lastLogin} actions={actions} />}
           </Card>
           <StaffHelp />
         </>
@@ -116,6 +111,7 @@ export const AccessSection: React.FC<{ view?: AccessView }> = ({ view }) => {
         : <SecurityPanel logins={logins} />}
 
       {creating && <CreateStaffModal onClose={() => setCreating(false)} />}
+      {shown && <StaffProfile staff={shown} lastLogin={lastLogin.get(shown.id)} actions={actions} onClose={() => setProfileId(null)} />}
       {edited && editing && <EditStaffModal staff={edited} part={editing.part} lastLogin={lastLogin.get(edited.id)} onClose={() => setEditing(null)} />}
       {appointing && <AppointModal staff={active} person={appointing.person} onClose={() => setAppointing(null)} />}
     </div>
@@ -153,40 +149,6 @@ const Avatar: React.FC<{ name: string; owner?: boolean }> = ({ name, owner }) =>
   </span>
 );
 
-/** Role presets plus the individual areas, which the owner can fine-tune ("custom"). */
-const RolePicker: React.FC<{ perms: AdminPermission[]; onChange: (p: AdminPermission[]) => void }> = ({ perms, onChange }) => {
-  const role: StaffRole = roleForPermissions(perms);
-  return (
-    <fieldset className="space-y-2">
-      <legend className="text-xs font-bold text-slate-700 mb-1">Role</legend>
-      <div className="grid gap-2">
-        {STAFF_ROLES.map(r => (
-          <label key={r.id} className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer ${role === r.id ? 'border-emerald-500 bg-emerald-50/70' : 'border-slate-200 hover:bg-slate-50'}`}>
-            <input type="radio" name="staff-role" className="mt-0.5" checked={role === r.id} onChange={() => onChange([...r.permissions])} />
-            <span>
-              <span className="block text-sm font-bold text-slate-900">{r.label}</span>
-              <span className="block text-[11px] text-slate-500">{r.summary}</span>
-            </span>
-          </label>
-        ))}
-      </div>
-      <details className="rounded-xl border border-slate-200 p-3" open={role === 'custom'}>
-        <summary className="text-xs font-bold text-slate-700 cursor-pointer">
-          Fine-tune access {role === 'custom' && <span className="text-amber-700">(custom)</span>}
-        </summary>
-        <div className="mt-2 space-y-1">
-          {ALL_ADMIN_PERMISSIONS.map(p => (
-            <label key={p} className="flex items-center gap-2 text-sm min-h-[32px]">
-              <input type="checkbox" checked={perms.includes(p)} onChange={e => onChange(e.target.checked ? [...perms, p] : perms.filter(x => x !== p))} />
-              {PERMISSION_LABELS[p]}
-            </label>
-          ))}
-        </div>
-      </details>
-    </fieldset>
-  );
-};
-
 const StatusPicker: React.FC<{ value: AccountStatus; onChange: (s: AccountStatus) => void }> = ({ value, onChange }) => (
   <label className="block">
     <span className="block text-xs font-bold text-slate-700 mb-1">Account status</span>
@@ -204,7 +166,7 @@ const CreateStaffModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [username, setUsername] = useState('');
-  const [perms, setPerms] = useState<AdminPermission[]>([...STAFF_ROLES[1].permissions]);
+  const [access, setAccess] = useState<Access>({ roles: [], permissions: [] });
   const [status, setStatus] = useState<AccountStatus>('active');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -214,11 +176,11 @@ const CreateStaffModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     setError(null);
     if (name.trim().length < 2) return setError('Enter the person\'s full name.');
     if (!isLikelyEmail(email)) return setError('Enter a valid email address. The password setup link is sent there.');
-    if (perms.length === 0) return setError('Choose a role or at least one area of access.');
+    if (access.permissions.length === 0) return setError('Tick at least one role.');
     if (!actor || !(await identity.ask('Creating a staff account'))) return;
     setBusy(true);
     try {
-      await createStaffAccount({ name, email, phone, username, permissions: perms, staffRole: roleForPermissions(perms), status }, actor);
+      await createStaffAccount({ name, email, phone, username, permissions: access.permissions, staffRoles: access.roles, status }, actor);
       showToast(`Account created. ${name.trim().split(' ')[0]} will get an email at ${email.trim()} to set their own password.`);
       onClose();
     } catch (err) {
@@ -237,7 +199,7 @@ const CreateStaffModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <TextField label="Phone number" type="tel" value={phone} onChange={e => setPhone(e.target.value)} />
           <TextField label="Username (optional)" value={username} onChange={e => setUsername(e.target.value)} autoComplete="off" hint="Can be used instead of the email to log in." />
         </div>
-        <RolePicker perms={perms} onChange={setPerms} />
+        <RolePicker value={access} onChange={setAccess} />
         <StatusPicker value={status} onChange={setStatus} />
         <FormMessage kind="success">
           No password is set here. They'll get a secure email link to choose their own password; nobody else ever sees it.
@@ -258,7 +220,7 @@ const EditStaffModal: React.FC<{ staff: UserProfile; part: 'details' | 'permissi
   const identity = useIdentityCheck();
   const [name, setName] = useState(staff.name);
   const [phone, setPhone] = useState(staff.phone);
-  const [perms, setPerms] = useState<AdminPermission[]>(staff.permissions ?? []);
+  const [access, setAccess] = useState<Access>(accessOf(staff));
   const [busy, setBusy] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -266,19 +228,20 @@ const EditStaffModal: React.FC<{ staff: UserProfile; part: 'details' | 'permissi
   const save = async () => {
     setError(null);
     if (name.trim().length < 2) return setError('Enter their full name.');
-    if (part === 'permissions' && perms.length === 0) return setError('Choose a role or at least one area. To stop all access, suspend the account instead.');
-    if (!actor || (part === 'permissions' && !(await identity.ask('Changing what a staff member can do')))) return;
+    if (part === 'permissions' && access.permissions.length === 0) return setError('Tick at least one role. To stop all access, suspend the account instead.');
+    // Giving access asks for your password again; taking it away never does, so nothing slows it down.
+    if (!actor || (part === 'permissions' && givesMore(staff, access.permissions) && !(await identity.ask('Giving a staff member more access')))) return;
     setBusy(true);
     const ok = await runAction(
-      () => saveStaffAccount(staff, { name: name.trim(), phone: phone.trim(), permissions: perms, staffRole: roleForPermissions(perms) }, actor).then(() => true),
-      `${name.trim()}'s account saved`
+      () => (part === 'permissions' ? saveStaffAccess(staff, access, actor) : saveStaffDetails(staff, { name: name.trim(), phone: phone.trim() }, actor)).then(() => true),
+      part === 'permissions' ? `${staff.name}'s roles saved. They apply now, also where they are signed in.` : `${name.trim()}'s account saved`
     );
     setBusy(false);
     if (ok) onClose();
   };
 
   return (
-    <Modal title={part === 'permissions' ? `Permissions · ${staff.name}` : `Edit staff · ${staff.name}`} onClose={onClose}>
+    <Modal title={part === 'permissions' ? `Edit Roles · ${staff.name}` : `Edit staff · ${staff.name}`} onClose={onClose}>
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
           <StatusChip status={staff.status} />
@@ -289,8 +252,8 @@ const EditStaffModal: React.FC<{ staff: UserProfile; part: 'details' | 'permissi
 
         {part === 'permissions' ? (
           <>
-            <p className="text-xs text-slate-600">Their normal, permanent access. For temporary access while you are away, use Appoint Acting Admin.</p>
-            <RolePicker perms={perms} onChange={setPerms} />
+            <p className="text-xs text-slate-600">Their normal, permanent access. Changes apply at once, even while they are signed in. For temporary access while you are away, use Appoint Acting Admin.</p>
+            <RolePicker value={access} onChange={setAccess} />
           </>
         ) : (
           <div className="grid sm:grid-cols-2 gap-3">
@@ -300,7 +263,7 @@ const EditStaffModal: React.FC<{ staff: UserProfile; part: 'details' | 'permissi
         )}
         {error && <FormMessage kind="error">{error}</FormMessage>}
         <div className="flex justify-end">
-          <Btn tone="primary" disabled={busy} onClick={save}>{busy && <Loader2 className="w-4 h-4 animate-spin" />} Save changes</Btn>
+          <Btn tone="primary" disabled={busy} onClick={save}>{busy && <Loader2 className="w-4 h-4 animate-spin" />} {part === 'permissions' ? 'Save roles' : 'Save changes'}</Btn>
         </div>
 
         {part === 'details' && (

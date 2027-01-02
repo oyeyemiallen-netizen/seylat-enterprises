@@ -13,13 +13,15 @@ export interface CareMember { id: string; name: string; presence: Presence }
  * also staff who may answer customers but have not opened it yet.
  */
 export function useCareTeam(): CareMember[] {
-  const { staffUser } = useApp();
+  const { staffUser, support } = useApp();
+  const everything = support.scope === 'all';
   const [agents, setAgents] = useState<SupportAgent[]>([]);
   const [now, setNow] = useState(Date.now());
   const isOwner = staffUser?.role === 'owner';
   const admins = useAdmins(isOwner);
 
-  useEffect(() => watchAgents(a => { setAgents(a); setNow(Date.now()); }, err => console.error('Customer care team', err)), []);
+  // Order staff answer about orders but are not at the customer care desk, so they do not see who is.
+  useEffect(() => (everything ? watchAgents(a => { setAgents(a); setNow(Date.now()); }, err => console.error('Customer care team', err)) : undefined), [everything]);
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(t); }, []);
 
   return useMemo(() => {

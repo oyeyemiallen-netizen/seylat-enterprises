@@ -1,18 +1,20 @@
 import {
-  collection, doc, documentId, getDoc, getDocs, limit, orderBy, query, QueryConstraint, serverTimestamp, setDoc, startAfter, where, writeBatch,
-  DocumentReference,
+  collection, doc, documentId, DocumentData, getDoc, getDocs, limit, onSnapshot, orderBy, query, QueryConstraint, serverTimestamp, setDoc, startAfter, where, writeBatch,
+  DocumentReference, QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { db, describeFirebaseError } from './firebase';
 import { ms, serverNow } from './time';
-import { ActivityArea, StaffActivity, StaffPosition } from '../types';
+import { ActivityArea, JobRole, StaffActivity, StaffPosition } from '../types';
+import { roleFor } from '../utils/roles';
 
 /**
  * Staff activity history, at staffActivity/{id}: who did what, as what, when, and the values before and after.
  *
  * Every staff change is written together with its line here, in the same all-or-nothing write, and the database
- * refuses an order or product change by staff that comes without one. The database also checks the name, the
- * position ("Acting Admin") and the time, so a line cannot be signed with somebody else's name. Lines can never
- * be changed or deleted, not even by the owner.
+ * refuses an order or product change by staff that comes without one. Nobody is asked who they are: the name, the
+ * account and the role come from the login. The database also checks the name, the role ("Acting Admin", or one the
+ * person really holds) and the time, so a line cannot be signed with somebody else's name. Lines can never be
+ * changed or deleted, not even by the owner.
  */
 
 /** The signed-in person, as they are recorded on everything they do. */
@@ -20,7 +22,9 @@ export interface Actor {
   uid: string;
   name: string;
   /** What they are working as right now. */
-  role: StaffPosition | 'customer';
+  role: 'owner' | 'acting' | 'staff' | 'customer';
+  /** Staff: every job role they hold. Each thing they do is recorded under the one it belongs to. */
+  roles?: JobRole[];
   /** The appointment they are acting under. */
   delegationId?: string;
 }
@@ -29,6 +33,9 @@ export interface Actor {
 export const signedBy = (actor: Actor) => ({
   by: actor.uid, byName: actor.name, ...(actor.role === 'acting' ? { byRole: 'acting' as const } : {}),
 });
+
+const roleOn = (actor: Actor, entry: Pick<StaffActivity, 'action' | 'area'>): StaffPosition | 'customer' =>
+  (actor.role === 'staff' ? roleFor(actor.roles ?? [], entry.action, entry.area) : actor.role);
 
 export type NewActivity = Omit<StaffActivity, 'id' | 'by' | 'byName' | 'role' | 'at' | 'result' | 'error' | 'device'> & { device?: string };
 
@@ -61,7 +68,7 @@ export const ownAlerts = new Set<string>();
 export function recordActivity(w: Writer, actor: Actor, entry: NewActivity, { tellOwner = false, id = newId() } = {}): string {
   const data = clean(entry) as unknown as NewActivity;
   w.set(doc(db, 'staffActivity', id), {
-    id, by: actor.uid, byName: actor.name, role: actor.role,
+    id, by: actor.uid, byName: actor.name, role: roleOn(actor, entry),
     ...(actor.delegationId ? { delegationId: actor.delegationId } : {}),
     ...data, result: 'success', at: serverTimestamp(),
   });
@@ -100,7 +107,7 @@ export async function attempt<T>(actor: Actor, entry: NewActivity, work: () => P
     if (actor.role !== 'customer') {
       const id = newId();
       named(entry).then(known => setDoc(doc(db, 'staffActivity', id), {
-        id, by: actor.uid, byName: actor.name, role: actor.role,
+        id, by: actor.uid, byName: actor.name, role: roleOn(actor, entry),
         ...(actor.delegationId ? { delegationId: actor.delegationId } : {}),
         ...clean(known), result: 'failed', error: describeFirebaseError(err).slice(0, 300), at: serverTimestamp(),
       })).catch(e => console.error('Could not record the failed attempt', e));
@@ -115,7 +122,10 @@ export async function attempt<T>(actor: Actor, entry: NewActivity, work: () => P
 
 export interface ActivityFilter {
   by?: string;
-  area?: ActivityArea;
+  /** The role it was done under. */
+  role?: StaffPosition;
+  /** Any of these areas. */
+  areas?: ActivityArea[];
   action?: string;
   productId?: string;
   orderNumber?: string;
@@ -125,17 +135,33 @@ export interface ActivityFilter {
   to?: number;
 }
 
-/** One page of the history, newest first. `after` is the last id of the page before. */
-export async function readActivity(filter: ActivityFilter, max: number, after?: string): Promise<{ items: StaffActivity[]; more: boolean }> {
-  const same = (['by', 'area', 'action', 'productId', 'orderNumber', 'delegationId'] as const)
+export interface ActivityPage { items: StaffActivity[]; more: boolean }
+
+function activityQuery(filter: ActivityFilter, max: number, after?: string) {
+  const same = (['by', 'role', 'action', 'productId', 'orderNumber', 'delegationId'] as const)
     .filter(k => filter[k]).map(k => where(k, '==', filter[k]));
+  const areas = filter.areas?.length ? [filter.areas.length === 1 ? where('area', '==', filter.areas[0]) : where('area', 'in', filter.areas)] : [];
   const range: QueryConstraint[] = [
     ...(filter.to !== undefined ? [where(documentId(), '>=', activityIdAt(filter.to, ''))] : []),
     ...(filter.from !== undefined ? [where(documentId(), '<=', activityIdAt(filter.from, '~'))] : []),
   ];
-  const snap = await getDocs(query(
-    collection(db, 'staffActivity'), ...same, ...range, orderBy(documentId()), ...(after ? [startAfter(after)] : []), limit(max + 1)
-  ));
-  const items = snap.docs.map(d => ({ ...(d.data() as StaffActivity), id: d.id, at: ms(d.data().at) ?? 0 }));
+  return query(
+    collection(db, 'staffActivity'), ...same, ...areas, ...range, orderBy(documentId()), ...(after ? [startAfter(after)] : []), limit(max + 1)
+  );
+}
+
+function toPage(docs: QueryDocumentSnapshot<DocumentData>[], max: number): ActivityPage {
+  const items = docs.map(d => {
+    const a = d.data({ serverTimestamps: 'estimate' });
+    return { ...(a as StaffActivity), id: d.id, at: ms(a.at) ?? 0 };
+  });
   return { items: items.slice(0, max), more: items.length > max };
 }
+
+/** The newest lines, live: a new one appears the moment somebody does something. */
+export const watchActivity = (filter: ActivityFilter, max: number, onData: (page: ActivityPage) => void, onError: (err: Error) => void) =>
+  onSnapshot(activityQuery(filter, max), s => onData(toPage(s.docs, max)), onError);
+
+/** One page of the history, newest first. `after` is the last id of the page before. */
+export const readActivity = async (filter: ActivityFilter, max: number, after?: string): Promise<ActivityPage> =>
+  toPage((await getDocs(activityQuery(filter, max, after))).docs, max);

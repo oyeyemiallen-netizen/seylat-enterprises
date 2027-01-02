@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { AdminPermission, DelegatedPermission } from '../../types';
-import { positionLabel, positionOf } from '../../utils/delegation';
+import { personLabel } from '../../utils/delegation';
 import { OverviewSection } from './sections/OverviewSection';
 import { OrdersSection, OrderDetail, OrderView } from './sections/OrdersSection';
 import { ProductsSection } from './sections/ProductsSection';
@@ -112,7 +112,7 @@ const NAV: NavItem[] = [
   { id: 'inventory', label: 'Inventory Management', icon: Boxes, needs: ['stock.view'] },
   { id: 'customers', label: 'Customer Management', icon: Users, needs: ['customers.view'] },
   { id: 'discounts', label: 'Discounts', icon: BadgePercent, needs: ['discounts'], parent: 'customers' },
-  { id: 'messages', label: 'Customer Messages', icon: MessagesSquare, needs: ['customers.reply'] },
+  { id: 'messages', label: 'Customer Messages', icon: MessagesSquare, needs: ['customers.reply', 'orders'] },
   { id: 'announcements', label: 'Announcements', icon: Megaphone, needs: ['announcements'] },
   { id: 'notifications', label: 'Customer Notifications', icon: Send, needs: ['announcements'] },
   { id: 'homepage', label: 'Homepage Management', icon: LayoutTemplate, needs: ['products'] },
@@ -167,8 +167,8 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => sessionStorage.setItem('seylat_admin_section', section), [section]);
 
   // A main item shows when its own screen or any screen under it is allowed.
-  // For an Acting Admin without the financial permission, "Payments" stands on its own instead of under "Sales & Reports".
-  const headed = (item: NavItem) => !(acting && item.id === 'reports') || allowed(item);
+  // Without the financial permission, "Payments" stands on its own instead of under "Sales & Reports".
+  const headed = (item: NavItem) => item.id !== 'reports' || allowed(item);
   const visibleNav = NAV.filter(item => allowed(item) || (!item.parent && headed(item) && NAV.some(c => c.parent === item.id && allowed(c))));
   const target = (item: NavItem) => (allowed(item) ? item.id : NAV.find(c => c.parent === item.id && allowed(c))!.id);
   const current = NAV.find(n => n.id === section)!;
@@ -327,7 +327,6 @@ export const AdminDashboard: React.FC = () => {
     </nav>
   );
 
-  const position = staffUser && positionOf(staffUser, now);
   const footer = (
     <div className="p-3 border-t border-white/10 space-y-1">
       <div className="px-3 py-2 flex items-center gap-2.5" title="Signed in account">
@@ -336,7 +335,7 @@ export const AdminDashboard: React.FC = () => {
         </span>
         <div className="min-w-0">
           <p className="text-sm font-bold text-white truncate">{staffUser?.name}</p>
-          <p className="text-[11px] text-amber-300 font-semibold truncate">{position && position !== 'customer' ? positionLabel(position) : ''}</p>
+          <p className="text-[11px] text-amber-300 font-semibold">{staffUser ? personLabel(staffUser, now) : ''}</p>
         </div>
       </div>
       <button onClick={() => requestSignOut('switch')} className="w-full flex items-center gap-3 px-3 min-h-[40px] rounded-xl text-sm text-emerald-100/80 hover:bg-white/5">
@@ -379,7 +378,7 @@ export const AdminDashboard: React.FC = () => {
         </button>
         <p className="text-sm font-bold flex-1 min-w-0 truncate px-1">{current.label}</p>
         <div className="flex items-center shrink-0">
-        {may('customers.reply') && (
+        {support.side === 'staff' && (
           <button onClick={() => go('messages')} aria-label={`${support.unread} unread customer conversations`} className="relative min-h-[44px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-white/10">
             <MessagesSquare className="w-5 h-5" />
             {support.unread > 0 && <span className="absolute top-1.5 right-1.5 text-[9px] font-extrabold bg-amber-400 text-amber-950 rounded-full px-1 tabular-nums">{support.unread}</span>}

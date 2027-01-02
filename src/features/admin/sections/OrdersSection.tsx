@@ -25,6 +25,7 @@ import { OrderDocumentModal } from '../../orders/OrderDocumentModal';
 import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../../orders/orderDocument';
 import { OrderDiscountEditor } from './OrderDiscountEditor';
 import { ConfirmPaymentButton, PaymentConfirmedLabel } from './ConfirmPaymentButton';
+import { OrderChat } from './OrderChat';
 import { formatUnits, itemCount, itemLabel, lineValue, portionOf, quantityLabel } from '../../../utils/purchaseOptions';
 import { BANK_TRANSFER_CHARGE_LABEL } from '../../../utils/transferCharge';
 import { discountEditable, orderLevelLines, orderLineLabel, originalOrderAmount, productDiscount } from '../../../utils/discounts';
@@ -251,6 +252,7 @@ export const OrderDetail: React.FC<{ order: Order; onClose: () => void }> = ({ o
 
         <PaymentConfirmedLabel order={order} />
         <ConfirmPaymentButton order={order} />
+        <OrderChat order={order} />
 
         {canAccept && feeEditable && (
           <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-2">

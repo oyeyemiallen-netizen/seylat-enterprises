@@ -3,8 +3,9 @@ import { db } from './firebase';
 import { AuthFlowError } from './auth';
 import { activityIdAt, Actor, attempt, NewActivity, recordActivity } from './activity';
 import { ms, serverNow } from './time';
-import { AdminPermission, DelegatedPermission, DelegationRecord, StaffRole, UserProfile } from '../types';
+import { AdminPermission, DelegatedPermission, DelegationRecord, rolesOf, UserProfile } from '../types';
 import { formatMs, permissionLabel } from '../utils/delegation';
+import { Access, accessOf, accessWords, rolesLabel } from '../utils/roles';
 import { nowIso } from '../utils/format';
 
 /**
@@ -14,7 +15,7 @@ import { nowIso } from '../utils/format';
  * the database reads on every request, together with its start and end time. delegations/{id} is the permanent
  * record of who was given what. Both are written in one step, with the line in the staff activity history.
  */
-type Staff = Pick<UserProfile, 'id' | 'name' | 'staffRole' | 'delegation'>;
+type Staff = Pick<UserProfile, 'id' | 'name' | 'staffRoles' | 'staffRole' | 'delegation'>;
 
 export interface Appointment {
   permissions: DelegatedPermission[];
@@ -50,7 +51,7 @@ export async function appointActingAdmin(staff: Staff, a: Appointment, owner: Ac
     const batch = writeBatch(db);
     if (current) close(batch, current.id, 'replaced', owner);
     batch.set(ref, {
-      id: ref.id, staffId: staff.id, staffName: staff.name, staffRole: staff.staffRole ?? 'custom', reason,
+      id: ref.id, staffId: staff.id, staffName: staff.name, staffRoles: rolesOf(staff), reason,
       permissions: a.permissions, startsAt, endsAt, status: 'active',
       createdAt: serverTimestamp(), createdBy: owner.uid, createdByName: owner.name,
     });
@@ -118,23 +119,34 @@ export const watchDelegations = (max: number, onData: (d: DelegationRecord[]) =>
 // Normal staff accounts (owner only)
 // ---------------------------------------------------------------------------
 
-const roleWords = (permissions: AdminPermission[] = []) => permissions.join(', ') || 'none';
+const same = (a: string[], b: string[]) => a.length === b.length && a.every(x => b.includes(x));
+/** Whether a change gives a person something they could not do before. The database then wants a recent sign-in. */
+export const givesMore = (staff: UserProfile, permissions: AdminPermission[]) => permissions.some(p => !staff.permissions?.includes(p));
 
-/** Changes a staff member's details and normal permissions. */
-export async function saveStaffAccount(
-  staff: UserProfile, next: { name: string; phone: string; permissions: AdminPermission[]; staffRole: StaffRole }, owner: Actor
-): Promise<void> {
-  const same = (a: AdminPermission[], b: AdminPermission[]) => a.length === b.length && a.every(x => b.includes(x));
-  const accessChanged = !same(staff.permissions ?? [], next.permissions);
+/** Changes a staff member's name and phone number. */
+export async function saveStaffDetails(staff: UserProfile, next: { name: string; phone: string }, owner: Actor): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'users', staff.id), { ...next, updatedAt: nowIso() });
+  recordActivity(batch, owner, {
+    action: 'staff_edited', area: 'staff', staffId: staff.id, staffName: next.name, summary: `Edited the account of ${next.name}`,
+    before: `${staff.name}, ${staff.phone || 'no phone'}`, after: `${next.name}, ${next.phone || 'no phone'}`,
+  });
+  await batch.commit();
+}
+
+/** Adds or removes a staff member's roles and permissions. It applies at once, also where they are signed in now. */
+export async function saveStaffAccess(staff: UserProfile, next: Access, owner: Actor): Promise<void> {
+  const before = accessOf(staff);
+  if (same(before.roles, next.roles) && same(before.permissions, next.permissions)) return;
+  const added = next.roles.filter(r => !before.roles.includes(r)), removed = before.roles.filter(r => !next.roles.includes(r));
   const batch = writeBatch(db);
   batch.update(doc(db, 'users', staff.id), {
-    name: next.name, phone: next.phone, ...(accessChanged ? { permissions: next.permissions, staffRole: next.staffRole } : {}), updatedAt: nowIso(),
+    staffRoles: next.roles, permissions: next.permissions, updatedAt: nowIso(), ...(staff.staffRole ? { staffRole: deleteField() } : {}),
   });
   recordActivity(batch, owner, {
-    action: accessChanged ? 'permissions_changed' : 'staff_edited', area: 'staff', staffId: staff.id, staffName: next.name,
-    summary: accessChanged ? `Changed the permissions of ${next.name}` : `Edited the account of ${next.name}`,
-    before: accessChanged ? roleWords(staff.permissions) : `${staff.name}, ${staff.phone || 'no phone'}`,
-    after: accessChanged ? roleWords(next.permissions) : `${next.name}, ${next.phone || 'no phone'}`,
+    action: 'permissions_changed', area: 'staff', staffId: staff.id, staffName: staff.name,
+    summary: `Changed the ${added.length || removed.length ? 'roles' : 'permissions'} of ${staff.name}${added.length ? `: added ${rolesLabel(added)}` : ''}${removed.length ? `${added.length ? '; ' : ': '}removed ${rolesLabel(removed)}` : ''}`,
+    before: accessWords(before), after: accessWords(next),
   });
   await batch.commit();
 }

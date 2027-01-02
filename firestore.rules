@@ -113,7 +113,7 @@ service cloud.firestore {
     // member's current sign-in (statsUnlocks/{uid}_{auth_time}). Delivered orders and the payment ledger,
     // which every sales figure is worked out from, are readable by staff only while a permit is valid.
     function mayUnlockStats() {
-      return has(['reports', 'payments', 'finance.sales', 'finance.records']);
+      return has(['reports', 'finance.sales', 'finance.records']);
     }
 
     function statsLockPath() {
@@ -165,12 +165,21 @@ service cloud.firestore {
     function profileKeys() {
       return ['id', 'role', 'status', 'name', 'email', 'phone', 'authEmail', 'savedAddresses',
               'favoriteProductIds', 'createdAt', 'updatedAt', 'permissions', 'username', 'createdBy',
-              'marketingEmails', 'staffRole'];
+              'marketingEmails', 'staffRole', 'staffRoles'];
     }
 
     // Fields a person may change on their own profile. Role, status and permissions are not among them.
     function selfEditableKeys() {
       return ['name', 'email', 'phone', 'savedAddresses', 'favoriteProductIds', 'marketingEmails', 'updatedAt'];
+    }
+
+    // A staff member's job roles, and what they may do: always from these lists, whoever writes them.
+    function validAccess() {
+      return incoming().permissions is list
+        && incoming().permissions.hasOnly(['orders', 'payments', 'discounts', 'products', 'inventory', 'customers', 'reports',
+                                           'support', 'announcements'])
+        && incoming().get('staffRoles', []) is list
+        && incoming().get('staffRoles', []).hasOnly(['manager', 'sales', 'inventory', 'support']);
     }
 
     function isValidNewProfile(userId) {
@@ -195,11 +204,11 @@ service cloud.firestore {
       allow create: if signedIn() && isValidNewProfile(userId) && (
         // Public registration can only ever create a customer for yourself.
         (uid() == userId && incoming().role == 'customer'
-          && !('permissions' in incoming()) && !('staffRole' in incoming()))
+          && !incoming().keys().hasAny(['permissions', 'staffRole', 'staffRoles']))
         // The business owner's verified Google account sets up the owner profile once.
         || (uid() == userId && incoming().role == 'owner' && isBootstrapOwnerEmail())
         // Only the owner creates admin profiles, after proving who they are again.
-        || (isOwner() && recentSignIn() && uid() != userId && incoming().role == 'admin' && incoming().permissions is list)
+        || (isOwner() && recentSignIn() && uid() != userId && incoming().role == 'admin' && validAccess())
       );
 
       allow update: if signedIn() && (
@@ -207,11 +216,13 @@ service cloud.firestore {
         (uid() == userId && changesOnly(selfEditableKeys()))
         // Staff with the customers area may activate or deactivate customer accounts.
         || (can('customers') && existing().role == 'customer' && changesOnly(['status', 'updatedAt']))
-        // The owner manages admins: permissions, status and details. Giving access needs a recent sign-in;
+        // The owner manages admins: roles, permissions, status and details. Giving access needs a recent sign-in;
         // taking it away never does.
         || (isOwner() && existing().role == 'admin'
-            && changesOnly(['permissions', 'staffRole', 'status', 'name', 'phone', 'username', 'updatedAt', 'delegation'])
-            && ((same('permissions') && (same('delegation') || !('delegation' in incoming()))) || recentSignIn())
+            && changesOnly(['permissions', 'staffRole', 'staffRoles', 'status', 'name', 'phone', 'username', 'updatedAt', 'delegation'])
+            && ((same('permissions') && same('staffRoles')) || validAccess())
+            && ((existing().get('permissions', []).hasAll(incoming().get('permissions', []))
+                 && (same('delegation') || !('delegation' in incoming()))) || recentSignIn())
             && (same('delegation') || !('delegation' in incoming()) || validDelegation(userId)))
       ) && incoming().role == existing().role;
 
@@ -254,7 +265,7 @@ service cloud.firestore {
     match /delegations/{delegationId} {
       allow get, list: if isOwner();
       allow create: if isValidId(delegationId) && isOwner() && recentSignIn()
-        && incoming().keys().hasOnly(['id', 'staffId', 'staffName', 'staffRole', 'reason', 'permissions', 'startsAt',
+        && incoming().keys().hasOnly(['id', 'staffId', 'staffName', 'staffRoles', 'reason', 'permissions', 'startsAt',
                                       'endsAt', 'status', 'createdAt', 'createdBy', 'createdByName'])
         && incoming().id == delegationId && incoming().status == 'active'
         && isNonEmptyString(incoming().staffName, 120) && isNonEmptyString(incoming().reason, 300)
@@ -296,11 +307,14 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    // Normal staff sign with one of the roles they hold: the one the work belongs to. 'staff' is for what belongs to
+    // no single role (signing in), and 'custom' for an area given on its own.
     function signedByMe() {
       let p = me();
       let acting = p.role == 'admin' && actingItems(p).size() > 0;
       return incoming().by == uid() && incoming().byName == p.name
-        && incoming().role == (p.role == 'owner' ? 'owner' : (acting ? 'acting' : p.get('staffRole', 'custom')))
+        && incoming().role in (p.role == 'owner' ? ['owner'] : (acting ? ['acting']
+            : p.get('staffRoles', [p.get('staffRole', 'custom')]).concat(['staff', 'custom'])))
         && (acting ? incoming().delegationId == p.delegation.id
           : (!('delegationId' in incoming()) || p.role == 'owner' || incoming().action == 'delegation_expired'));
     }
@@ -354,7 +368,7 @@ service cloud.firestore {
     match /loginActivity/{entryId} {
       allow get, list: if isOwner();
       allow create: if isStaff()
-        && incoming().keys().hasOnly(['uid', 'name', 'role', 'staffRole', 'method', 'at', 'device'])
+        && incoming().keys().hasOnly(['uid', 'name', 'role', 'staffRoles', 'method', 'at', 'device'])
         && incoming().uid == uid()
         && incoming().role == me().role
         && incoming().method in ['password', 'google']
@@ -419,13 +433,14 @@ service cloud.firestore {
       return ['stockCount', 'inStock', 'stockUpdatedAt', 'updatedAt'];
     }
 
-    // The product fields each temporary permission may change. Areas ('inventory', 'orders') may only move stock.
+    // The product fields each permission may change. 'inventory' moves stock and shows or hides products; 'orders' only
+    // moves stock.
     function productKeys(a) {
       return ['updatedAt', 'activityId']
         .concat(a.hasAny(['inventory', 'orders', 'stock.receive', 'stock.update', 'orders.accept', 'orders.edit', 'orders.cancel'])
           ? stockKeys() : [])
         .concat('products.price' in a ? ['price', 'needsPrice'] : [])
-        .concat('products.available' in a ? ['inStock', 'active'] : [])
+        .concat(a.hasAny(['inventory', 'products.available']) ? ['inStock', 'active'] : [])
         .concat('products.edit' in a ? ['name', 'brand', 'description', 'category', 'unit', 'unitCheckedAt', 'imageUrl', 'badge',
                                         'featured', 'purchaseOptions', 'minPerOrder', 'maxPerOrder', 'lowStockThreshold',
                                         'prepTimeMinutes'] : []);
@@ -855,8 +870,11 @@ service cloud.firestore {
     }
 
     match /orders/{orderId} {
-      // Customers only ever see their own orders. Staff need the statistics password for delivered ones.
-      allow get: if isValidId(orderId) && (isOwnOrder() || (signedIn() && readsOrder(access())));
+      // Customers only ever see their own orders. Staff need the statistics password for delivered ones. Customer
+      // care can open one order by its id, which they have when a customer attaches it to a message, but never list
+      // any; an Acting Admin who answers customers can do so until it is delivered.
+      allow get: if isValidId(orderId) && (isOwnOrder() || (signedIn() && readsOrder(access()))
+        || can('support') || (cares() && resource.data.status != 'delivered'));
       allow list: if isOwnOrder() || (signedIn() && readsOrder(access()));
 
       // Only active customers place orders, for themselves, as new unpaid orders; or authorised staff
@@ -948,7 +966,7 @@ service cloud.firestore {
     }
 
     // Permits. Written only by the lock login (so only after the right password), and only for the owner
-    // or an active admin allowed to handle payments or reports. Never for sales or inventory staff.
+    // or an active admin the owner has given the private business figures. No job role includes them.
     match /statsUnlocks/{permitId} {
       allow create, update: if signedIn()
         && uid() == get(statsLockPath()).data.uid
@@ -964,7 +982,7 @@ service cloud.firestore {
     function permitAllowedFor(person) {
       return person.status == 'active' && (person.role == 'owner'
         || (person.role == 'admin' && person.get('permissions', []).concat(actingItems(person))
-              .hasAny(['payments', 'reports', 'finance.sales', 'finance.records'])));
+              .hasAny(['reports', 'finance.sales', 'finance.records'])));
     }
 
     // Staff changes to orders (created / edited), with the order before and after. Permanent.
@@ -992,12 +1010,17 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------------
-    // Customer care messages. A customer reaches only their own conversations; staff need the 'support'
-    // permission. Each message is written together with its conversation's summary, and neither is accepted
+    // Customer care messages. A customer reaches only their own conversations; staff need the 'support' permission,
+    // or 'orders' for the conversations about an order. Each message is written together with its conversation's summary, and neither is accepted
     // without the other. Messages can never be edited or deleted, and an id can be used only once.
     // ---------------------------------------------------------------
     function cares() {
       return has(['support', 'customers.reply']);
+    }
+
+    // Who may open and answer a conversation with this topic.
+    function caresFor(topic) {
+      return cares() || (can('orders') && topic in ['order', 'payment', 'delivery']);
     }
 
     function conversationPath(id) {
@@ -1045,15 +1068,16 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/orders/$(data.order.id)).data.orderNumber == data.order.orderNumber));
     }
 
-    // A conversation can only be given to active staff who are allowed to answer customers. The customer can
-    // read it, so only the first name is kept.
-    function isCareStaff(id, name) {
+    // A conversation can only be given to active staff who are allowed to answer it. The customer can read it, so
+    // only the first name is kept.
+    function isCareStaff(id, name, topic) {
       let person = get(userPath(id)).data;
       return isValidId(id)
         && person.status == 'active'
         && (person.role == 'owner'
             || (person.role == 'admin'
-                && person.get('permissions', []).concat(actingItems(person)).hasAny(['support', 'customers.reply'])))
+                && person.get('permissions', []).concat(actingItems(person))
+                     .hasAny(topic in ['order', 'payment', 'delivery'] ? ['support', 'customers.reply', 'orders'] : ['support', 'customers.reply'])))
         && name == person.name.split(' ')[0];
     }
 
@@ -1062,7 +1086,7 @@ service cloud.firestore {
       return (same('assignedTo') && same('assignedToName') && same('assignedAt') && same('assignedBy'))
         || (existing().get('assignedTo', null) == null
             && incoming().assignedTo == uid() && incoming().assignedBy == uid()
-            && incoming().assignedAt == request.time && isCareStaff(uid(), incoming().assignedToName));
+            && incoming().assignedAt == request.time && isCareStaff(uid(), incoming().assignedToName, existing().topic));
     }
 
     // "Delivered" and "read" marks for one side: only ever set to now, and unread only ever cleared.
@@ -1073,10 +1097,29 @@ service cloud.firestore {
         && (same(readAt) || incoming()[readAt] == request.time);
     }
 
-    match /conversations/{conversationId} {
-      allow get, list: if (signedIn() && resource.data.customerId == uid()) || cares();
+    // Staff who handle orders write to a customer first: about one real order of that customer, with the contact
+    // details on that order.
+    function writesAboutOrder(id) {
+      let order = get(/databases/$(database)/documents/orders/$(incoming().order.id)).data;
+      return can('orders')
+        && incoming().keys().hasOnly(['id', 'customerId', 'customerName', 'customerPhone', 'customerEmail', 'topic', 'order',
+                                      'status', 'createdAt', 'lastAt', 'lastText', 'lastFrom', 'lastMessageId',
+                                      'lastStaffAt', 'staffUnread', 'customerUnread'])
+        && incoming().id == id && incoming().topic == 'order' && incoming().status == 'open'
+        && incoming().order.keys().hasOnly(['id', 'orderNumber'])
+        && incoming().order.orderNumber == order.orderNumber && incoming().customerId == order.customerId
+        && incoming().customerName == order.customerName && incoming().customerPhone == order.customerPhone
+        && incoming().customerEmail == order.get('customerEmail', '')
+        && incoming().createdAt == request.time && incoming().lastStaffAt == request.time
+        && incoming().customerUnread == 1 && incoming().staffUnread == 0
+        && get(userPath(order.customerId)).data.role == 'customer'
+        && carriesNewMessage(id, 'staff');
+    }
 
-      allow create: if isValidId(conversationId) && isCustomer()
+    match /conversations/{conversationId} {
+      allow get, list: if (signedIn() && resource.data.customerId == uid()) || caresFor(resource.data.topic);
+
+      allow create: if isValidId(conversationId) && (writesAboutOrder(conversationId) || (isCustomer()
         && incoming().keys().hasOnly(['id', 'customerId', 'customerName', 'customerPhone', 'customerEmail', 'topic',
                                       'product', 'order', 'status', 'createdAt', 'lastAt', 'lastText', 'lastFrom',
                                       'lastMessageId', 'lastCustomerAt', 'staffUnread', 'customerUnread'])
@@ -1087,7 +1130,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time && incoming().lastCustomerAt == request.time
         && incoming().staffUnread == 1 && incoming().customerUnread == 0
         && attachmentsValid(incoming())
-        && carriesNewMessage(conversationId, 'customer');
+        && carriesNewMessage(conversationId, 'customer')));
 
       allow update: if isValidId(conversationId) && (
         // The customer writes again (which also opens a resolved conversation).
@@ -1105,7 +1148,7 @@ service cloud.firestore {
         || (isCustomer() && existing().customerId == uid()
           && receiptValid('customerUnread', 'customerReadAt', 'customerDeliveredAt'))
         // Customer care replies.
-        || (cares()
+        || (caresFor(existing().topic)
           && changesOnly(['status', 'lastAt', 'lastText', 'lastFrom', 'lastMessageId', 'lastStaffAt', 'staffUnread',
                           'customerUnread', 'staffReadAt', 'staffDeliveredAt',
                           'assignedTo', 'assignedToName', 'assignedAt', 'assignedBy'])
@@ -1114,22 +1157,23 @@ service cloud.firestore {
           && incoming().customerUnread == existing().customerUnread + 1 && incoming().staffUnread == 0
           && incoming().staffReadAt == request.time && incoming().staffDeliveredAt == request.time
           && carriesNewMessage(conversationId, 'staff'))
-        || (cares() && receiptValid('staffUnread', 'staffReadAt', 'staffDeliveredAt'))
+        || (caresFor(existing().topic) && receiptValid('staffUnread', 'staffReadAt', 'staffDeliveredAt'))
         // Customer care resolves or reopens.
-        || (cares() && changesOnly(['status', 'statusAt', 'statusBy'])
+        || (caresFor(existing().topic) && changesOnly(['status', 'statusAt', 'statusBy'])
           && incoming().status in ['open', 'resolved']
           && incoming().statusAt == request.time && incoming().statusBy == uid())
         // Customer care gives it to a colleague, or back to everyone.
-        || (cares() && changesOnly(['assignedTo', 'assignedToName', 'assignedAt', 'assignedBy'])
+        || (caresFor(existing().topic) && changesOnly(['assignedTo', 'assignedToName', 'assignedAt', 'assignedBy'])
           && incoming().assignedAt == request.time && incoming().assignedBy == uid()
           && ((incoming().assignedTo == null && incoming().assignedToName == null)
-              || isCareStaff(incoming().assignedTo, incoming().assignedToName)))
+              || isCareStaff(incoming().assignedTo, incoming().assignedToName, existing().topic)))
       );
       allow delete: if false;
 
       match /messages/{messageId} {
         allow get, list: if signedIn()
-          && (get(conversationPath(conversationId)).data.customerId == uid() || cares());
+          && (get(conversationPath(conversationId)).data.customerId == uid()
+              || caresFor(get(conversationPath(conversationId)).data.topic));
         allow create: if isValidId(conversationId) && isValidId(messageId)
           && incoming().keys().hasOnly(['id', 'from', 'senderId', 'senderName', 'text', 'at', 'product', 'order'])
           && incoming().id == messageId && incoming().senderId == uid()
@@ -1142,7 +1186,9 @@ service cloud.firestore {
                 && getAfter(conversationPath(conversationId)).data.customerId == uid()
                 && incoming().senderName == me().name
                 && attachmentsValid(incoming()))
-            || (incoming().from == 'staff' && cares()
+            || (incoming().from == 'staff' && caresFor(getAfter(conversationPath(conversationId)).data.topic)
+                // Always under their own first name, never a colleague's or the owner's.
+                && incoming().senderName == me().name.split(' ')[0]
                 && !incoming().keys().hasAny(['product', 'order'])));
         allow update, delete: if false;
       }
@@ -1264,7 +1310,7 @@ service cloud.firestore {
     // A copy of the reply customer care has just sent in the customer's own conversation.
     function isReplyNotice(userId, noticeId) {
       let chat = get(conversationPath(incoming().conversationId)).data;
-      return cares()
+      return caresFor(chat.topic)
         && incoming().keys().hasOnly(['id', 'kind', 'title', 'body', 'conversationId', 'at'])
         && incoming().id == noticeId && incoming().at == request.time
         && incoming().kind == 'support_reply' && incoming().title == 'Reply from customer care'

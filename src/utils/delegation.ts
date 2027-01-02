@@ -1,4 +1,4 @@
-import { ActiveDelegation, AdminPermission, DelegatedPermission, StaffPosition, staffRoleLabel, UserProfile } from '../types';
+import { ActiveDelegation, AdminPermission, DelegatedPermission, STAFF_ROLES, StaffPosition, staffRoleLabel, UserProfile } from '../types';
 import { formatDateTime } from './format';
 
 /** Acting Admin: the permissions an owner can lend for a while, in the groups they are chosen from. */
@@ -38,7 +38,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
       { id: 'products.add', label: 'Add new products', areas: ['products'] },
       { id: 'products.edit', label: 'Edit product details', hint: 'Name, description, category, photo and purchase options.', areas: ['products'] },
       { id: 'products.price', label: 'Change prices', hint: 'Each product has one selling price, the wholesale price customers pay.', areas: ['products'] },
-      { id: 'products.available', label: 'Show, hide or mark out of stock', areas: ['products'] },
+      { id: 'products.available', label: 'Show, hide or mark out of stock', areas: ['products', 'inventory'] },
       { id: 'products.discount', label: 'Apply order discounts', hint: 'Not permanent customer discounts.', requires: ['orders.view'], areas: ['discounts'] },
     ],
   },
@@ -69,7 +69,7 @@ export const PERMISSION_GROUPS: PermissionGroup[] = [
     id: 'finance', label: 'Financial', sensitive: true,
     note: 'Private business figures. Leave these off unless this person really needs them. The Sales Statistics password is still asked for.', items: [
       { id: 'finance.sales', label: 'Sales statistics and revenue reports', areas: ['reports'] },
-      { id: 'finance.records', label: 'Fund tracking and all payment records', requires: ['finance.sales'], areas: ['reports', 'payments'] },
+      { id: 'finance.records', label: 'Fund tracking and all payment records', requires: ['finance.sales'], areas: ['reports'] },
     ],
   },
 ];
@@ -114,14 +114,22 @@ export const delegationState = (d: ActiveDelegation | undefined, now: number): D
 export const actingPermissions = (p: UserProfile | null | undefined, now: number): DelegatedPermission[] =>
   p?.role === 'admin' && p.status === 'active' && delegationState(p.delegation, now) === 'active' ? p.delegation!.permissions : [];
 
-/** What someone is working as right now, as it is recorded on everything they do. */
-export const positionOf = (p: UserProfile, now: number): StaffPosition | 'customer' =>
-  p.role === 'owner' ? 'owner' : p.role === 'customer' ? 'customer' : actingPermissions(p, now).length ? 'acting' : p.staffRole ?? 'custom';
+/** What someone is working as right now. For normal staff, each thing they do is recorded under one of their roles. */
+export const positionOf = (p: UserProfile, now: number): 'owner' | 'acting' | 'staff' | 'customer' =>
+  p.role === 'owner' ? 'owner' : p.role === 'customer' ? 'customer' : actingPermissions(p, now).length ? 'acting' : 'staff';
 
 export const ACTING_LABEL = 'Acting Admin';
 export const OWNER_LABEL = 'Main Admin';
+/** The role something was done under. */
 export const positionLabel = (role: StaffPosition) =>
-  role === 'owner' ? OWNER_LABEL : role === 'acting' ? ACTING_LABEL : staffRoleLabel({ role: 'admin', staffRole: role });
+  role === 'owner' ? OWNER_LABEL : role === 'acting' ? ACTING_LABEL : role === 'staff' ? 'All assigned roles'
+  : STAFF_ROLES.find(r => r.id === role)?.label ?? 'Extra access';
+
+/** What to call a person right now, with every role they hold. */
+export const personLabel = (p: UserProfile, now: number) => {
+  const position = positionOf(p, now);
+  return position === 'owner' ? OWNER_LABEL : position === 'acting' ? ACTING_LABEL : staffRoleLabel(p);
+};
 
 /** "John — Acting Admin" when it was done with temporary access; otherwise the name alone. */
 export const performedBy = (name: string | undefined, role?: string) => `${name ?? ''}${role === 'acting' ? ` — ${ACTING_LABEL}` : ''}`;

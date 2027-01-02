@@ -19,6 +19,7 @@ import {
   AlertPrefs,
   ActiveDelegation,
   DelegatedPermission,
+  rolesOf,
 } from '../types';
 import { INITIAL_STORE_PROFILE } from '../data/initialData';
 import { DEFAULT_CATEGORIES, UNCATEGORIZED_LABEL } from '../data/categories';
@@ -29,10 +30,12 @@ import * as authService from '../services/auth';
 import * as ops from '../services/operations';
 import { customerOrderNotice, isProductAvailable, isProductForSale, normalizeOrder, nowIso, toTime, UNDELIVERED_STATUSES } from '../utils/format';
 import { actingPermissions, coveredBy, positionOf } from '../utils/delegation';
+import { useAccessNotice } from './useAccessNotice';
 import { cannotDivideText, itemCount, lineValue, minUnits, mostUnits, portionForUnits, quantityLabel, unitsLabel, unitsOf, withUnits } from '../utils/purchaseOptions';
 import { StatsLock, useStatsLock } from './useStatsLock';
 import { SupportDesk, useSupportDesk } from './useSupportDesk';
 import { Support, useSupport } from './useSupport';
+import { ChatScope } from '../services/support';
 import { Inbox, useInbox } from './useInbox';
 import { StaffAlerts, useStaffAlerts } from './useStaffAlerts';
 import { DEFAULT_PREFS, saveAlertPrefs, watchAlertPrefs } from '../services/alertPrefs';
@@ -355,7 +358,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
   const position = profile ? positionOf(profile, now) : null;
   const actor = useMemo<ops.Actor | null>(
-    () => (profile && position ? { uid: profile.id, name: profile.name, role: position, ...(acting ? { delegationId: acting.id } : {}) } : null),
+    () => (profile && position ? {
+      uid: profile.id, name: profile.name, role: position,
+      ...(position === 'staff' ? { roles: rolesOf(profile) } : {}), ...(acting ? { delegationId: acting.id } : {}),
+    } : null),
     [profile, position, acting]
   );
 
@@ -376,7 +382,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (stats.unlocked) await stats.lock();
   };
 
-  const support = useSupport(profile?.id, currentUser ? 'customer' : staffUser && may('customers.reply') ? 'staff' : null, showToast);
+  // Customer care answers everything; order staff only what is about an order.
+  const chats: ChatScope = may('customers.reply') ? 'all' : 'orders';
+  const support = useSupport(profile?.id, currentUser ? 'customer' : staffUser && (chats === 'all' || can('orders')) ? 'staff' : null, chats, showToast);
+  useAccessNotice(staffUser, showToast);
 
   const supportDesk = useSupportDesk(staffUser && may('customers.reply') ? staffUser : null);
 
