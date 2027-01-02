@@ -10,6 +10,9 @@ interface Props extends Omit<React.ImgHTMLAttributes<HTMLImageElement>, 'src'> {
   crop?: boolean;
 }
 
+/** Nothing but an empty square: "No photo yet" is only for products that really have no photo. */
+const LOADING_IMAGE = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'/%3E";
+
 /**
  * Shows a product photo. Uploaded photos are fetched only when they come near the screen and kept in memory,
  * so long lists stay fast. Uploaded photos are shown whole (not cropped) on white, so carton text stays readable.
@@ -54,8 +57,8 @@ export const ProductImage: React.FC<Props> = ({ src = '', eager, crop, className
 
   const cls = stored && !crop ? `${className.replace(/\bobject-cover\b/g, '')} object-contain bg-white` : className;
   if (!resolved) {
-    // A same-sized grey box until the photo arrives (keeps the layout from jumping).
-    return <img ref={holder} alt={alt} src={PLACEHOLDER_IMAGE} aria-busy="true" className={`${cls} animate-pulse opacity-60`} {...rest} />;
+    // A plain grey box of the same size until the photo arrives (keeps the layout from jumping).
+    return <img ref={holder} alt={alt} src={LOADING_IMAGE} aria-busy="true" className={`${cls} animate-pulse`} {...rest} style={{ ...rest.style, backgroundColor: '#e2e8f0' }} />;
   }
   return (
     <img
