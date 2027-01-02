@@ -19,23 +19,57 @@ export const ACCEPT_ATTRIBUTE = 'image/jpeg,image/png,image/webp,.jpg,.jpeg,.png
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // the original file, before compression
 const MAX_SIDE = 1000;
-const TARGET_CHARS = 450_000; // about 330 KB of JPEG: sharp on phones, far under Firestore's 1 MB limit
+const TARGET_CHARS = 320_000; // about 240 KB of JPEG: carton text stays sharp, and it loads quickly on mobile data
 const HARD_LIMIT_CHARS = 900_000;
 
 export const isStoredImage = (url?: string) => Boolean(url?.startsWith(STORED_IMAGE_PREFIX));
 export const isPlaceholderImage = (url?: string) => !url || url === PLACEHOLDER_IMAGE;
 const storedImageId = (url: string) => url.slice(STORED_IMAGE_PREFIX.length).split(':')[0];
 
-export interface PreparedImage { dataUrl: string; width: number; height: number; bytes: number }
+export interface PreparedImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+  bytes: number;
+  /** The same file always gets the same fingerprint. It becomes the version in the product's reference. */
+  fingerprint: string;
+}
+
+/** 53 bits over the original file: enough to recognise the same picture, and it works without https (phone preview). */
+function fingerprintOf(bytes: Uint8Array): string {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < bytes.length; i++) {
+    a = Math.imul(a ^ bytes[i], 2654435761);
+    b = Math.imul(b ^ bytes[i], 1597334677);
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+  return `p${(4294967296 * (2097151 & b) + (a >>> 0)).toString(36).padStart(11, '0')}`;
+}
+
+/** The fingerprint of a product's uploaded picture. Pictures uploaded before fingerprints existed have none. */
+export const fingerprintIn = (url?: string) => (isStoredImage(url) ? /:(p[0-9a-z]{11})$/.exec(url!)?.[1] ?? null : null);
+
+/** Other products that already show this very picture. */
+export const productsWithImage = <T extends Pick<Product, 'id' | 'imageUrl'>>(products: T[], fingerprint: string, exceptId?: string) =>
+  products.filter(p => p.id !== exceptId && fingerprintIn(p.imageUrl) === fingerprint);
+
+/** Says so when a picture is in the shop already, before it is saved a second time. */
+export function sameImageNote(products: Pick<Product, 'id' | 'name' | 'imageUrl'>[], image: PreparedImage, productId?: string): { onThis: boolean; text: string } | null {
+  if (products.some(p => p.id === productId && fingerprintIn(p.imageUrl) === image.fingerprint)) return { onThis: true, text: 'This product already shows this picture.' };
+  const others = productsWithImage(products, image.fingerprint, productId).slice(0, 3).map(p => p.name);
+  return others.length ? { onThis: false, text: `The same picture is already on ${others.join(', ')}. Save it only if it is right for this product too.` } : null;
+}
 
 /** Checks the file, then shrinks and re-encodes it as JPEG (white behind transparent PNG/WebP areas). */
-export function prepareProductImage(file: File): Promise<PreparedImage> {
+export async function prepareProductImage(file: File): Promise<PreparedImage> {
   const type = file.type.toLowerCase();
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
   if (!ACCEPTED_IMAGE_TYPES.includes(type) && !['jpg', 'jpeg', 'png', 'webp'].includes(ext)) {
-    return Promise.reject(new Error('Choose a JPG, JPEG, PNG or WEBP image.'));
+    throw new Error('Choose a JPG, JPEG, PNG or WEBP image.');
   }
-  if (file.size > MAX_UPLOAD_BYTES) return Promise.reject(new Error('That image is over 25 MB. Choose a smaller photo.'));
+  if (file.size > MAX_UPLOAD_BYTES) throw new Error('That image is over 25 MB. Choose a smaller photo.');
+  const fingerprint = fingerprintOf(new Uint8Array(await file.arrayBuffer().catch(() => { throw new Error('Could not open that file. Choose it again.'); })));
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -54,7 +88,7 @@ export function prepareProductImage(file: File): Promise<PreparedImage> {
         const quality = Math.max(0.5, 0.82 - attempt * 0.06);
         const dataUrl = canvas.toDataURL('image/jpeg', quality);
         if (dataUrl.length <= TARGET_CHARS || (attempt >= 4 && dataUrl.length <= HARD_LIMIT_CHARS)) {
-          resolve({ dataUrl, width: canvas.width, height: canvas.height, bytes: Math.round(dataUrl.length * 0.75) });
+          resolve({ dataUrl, width: canvas.width, height: canvas.height, bytes: Math.round(dataUrl.length * 0.75), fingerprint });
           return;
         }
         if (attempt >= 3) side = Math.round(side * 0.85);
@@ -69,29 +103,38 @@ export function prepareProductImage(file: File): Promise<PreparedImage> {
   });
 }
 
-/** Saves the photo and points the product at it. Returns the new reference for the product's imageUrl. */
+const imageRecord = (productId: string, image: PreparedImage, actor: Actor) => ({
+  id: productId, productId, dataUrl: image.dataUrl, contentType: 'image/jpeg',
+  width: image.width, height: image.height, bytes: image.bytes,
+  updatedAt: new Date().toISOString(), updatedBy: actor.uid, updatedByName: actor.name,
+});
+const referenceTo = (productId: string, image: PreparedImage) => `${STORED_IMAGE_PREFIX}${productId}:${image.fingerprint}`;
+
+/** Saves the photo and returns the new reference for the product's imageUrl (used while the whole product is saved). */
 export async function storeProductImage(productId: string, image: PreparedImage, actor: Actor): Promise<string> {
-  const at = new Date().toISOString();
-  await setDoc(doc(db, 'productImages', productId), {
-    id: productId, productId, dataUrl: image.dataUrl, contentType: 'image/jpeg',
-    width: image.width, height: image.height, bytes: image.bytes,
-    updatedAt: at, updatedBy: actor.uid, updatedByName: actor.name,
-  });
-  const ref = `${STORED_IMAGE_PREFIX}${productId}:${Date.now().toString(36)}`;
+  await setDoc(doc(db, 'productImages', productId), imageRecord(productId, image, actor));
+  const ref = referenceTo(productId, image);
   cache.set(ref, Promise.resolve(image.dataUrl));
   return ref;
 }
 
-/** Uploads a photo for an existing product (used from the product list). Name, price, stock stay as they are. */
-export async function replaceProductImage(product: Pick<Product, 'id' | 'name'>, image: PreparedImage, actor: Actor): Promise<void> {
-  await attempt(actor, photoEntry(product, 'Changed'), async () => pointAtImage(product, await storeProductImage(product.id, image, actor), actor, 'Changed'));
+/**
+ * Puts a photo on an existing product. Name, price and stock stay as they are. The photo and the product's reference
+ * to it are saved together or not at all, so a lost connection can never leave one without the other.
+ */
+export async function replaceProductImage(product: Pick<Product, 'id' | 'name' | 'imageUrl'>, image: PreparedImage, actor: Actor): Promise<void> {
+  const did = isPlaceholderImage(product.imageUrl) ? 'Added' : 'Replaced';
+  const ref = referenceTo(product.id, image);
+  await attempt(actor, photoEntry(product, did), () => pointAtImage(product, ref, actor, did, image));
+  cache.set(ref, Promise.resolve(image.dataUrl));
 }
 
 const photoEntry = (p: Pick<Product, 'id' | 'name'>, did: string) =>
   ({ action: 'photo_changed', area: 'products' as const, productId: p.id, productName: p.name, summary: `${did} the photo of ${p.name}` });
 
-async function pointAtImage(product: Pick<Product, 'id' | 'name'>, imageUrl: string, actor: Actor, did: string) {
+async function pointAtImage(product: Pick<Product, 'id' | 'name'>, imageUrl: string, actor: Actor, did: string, image?: PreparedImage) {
   const batch = writeBatch(db);
+  if (image) batch.set(doc(db, 'productImages', product.id), imageRecord(product.id, image, actor));
   const activityId = recordActivity(batch, actor, photoEntry(product, did));
   batch.update(doc(db, 'products', product.id), { imageUrl, updatedAt: new Date().toISOString(), activityId });
   await batch.commit();
@@ -110,16 +153,19 @@ export async function deleteStoredImage(productId: string): Promise<void> {
 
 const cache = new Map<string, Promise<string>>();
 
-/** Turns a product's imageUrl into something an <img> can show, loading uploaded photos once per version. */
+/**
+ * Turns a product's imageUrl into something an <img> can show, loading uploaded photos once per version. A photo that
+ * no longer exists becomes the placeholder; a lost connection is an error, so the picture can be tried again.
+ */
 export function resolveImage(url: string): Promise<string> {
   if (!isStoredImage(url)) return Promise.resolve(url || PLACEHOLDER_IMAGE);
   let p = cache.get(url);
   if (!p) {
     p = getDoc(doc(db, 'productImages', storedImageId(url)))
       .then(s => (s.exists() && typeof s.data().dataUrl === 'string' ? (s.data().dataUrl as string) : PLACEHOLDER_IMAGE))
-      .catch(() => {
-        cache.delete(url); // try again next time
-        return PLACEHOLDER_IMAGE;
+      .catch(err => {
+        cache.delete(url);
+        throw err;
       });
     cache.set(url, p);
   }

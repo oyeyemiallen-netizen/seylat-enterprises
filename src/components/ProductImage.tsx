@@ -24,14 +24,23 @@ export const ProductImage: React.FC<Props> = ({ src = '', eager, crop, className
     setResolved(known);
     if (known) return;
     let cancelled = false;
+    let retry = 0;
+    let tries = 0;
+    // A weak connection: tried again a few times, and once more when the connection is back.
     const load = () => resolveImage(src).then(url => {
       rememberResolved(src, url);
+      window.removeEventListener('online', load);
       if (!cancelled) setResolved(url);
+    }).catch(() => {
+      if (cancelled) return;
+      window.addEventListener('online', load);
+      if (++tries < 4) retry = window.setTimeout(load, tries * 4000);
     });
+    const stop = () => { cancelled = true; window.clearTimeout(retry); window.removeEventListener('online', load); };
     const el = holder.current;
     if (eager || !el || typeof IntersectionObserver === 'undefined') {
       load();
-      return () => { cancelled = true; };
+      return stop;
     }
     const io = new IntersectionObserver(entries => {
       if (entries.some(e => e.isIntersecting)) {
@@ -40,7 +49,7 @@ export const ProductImage: React.FC<Props> = ({ src = '', eager, crop, className
       }
     }, { rootMargin: '300px' });
     io.observe(el);
-    return () => { cancelled = true; io.disconnect(); };
+    return () => { stop(); io.disconnect(); };
   }, [src, eager]);
 
   const cls = stored && !crop ? `${className.replace(/\bobject-cover\b/g, '')} object-contain bg-white` : className;

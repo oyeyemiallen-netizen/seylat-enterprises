@@ -8,6 +8,7 @@ import { DEMO_PRODUCTS } from '../../../data/demoProducts';
 import { addDemoProducts, deleteDemoProducts, deleteProduct, moveProductsToCategory, saveProductChanges, setSellingPrices } from '../../../services/operations';
 import { enabledPortions, formatUnits, PORTION_NAMES, soldInParts, toQuarter } from '../../../utils/purchaseOptions';
 import { formatDateTime, formatMoney, hasConfirmedPrice, isOutOfStock, isProductForSale } from '../../../utils/format';
+import { BulkImages } from './BulkImages';
 import { CategoryManager } from './CategoryManager';
 import { ImportProducts } from './ImportProducts';
 import { ProductEditorModal } from '../../merchant/ProductEditorModal';
@@ -199,7 +200,7 @@ export const ProductsSection: React.FC = () => {
       <SectionHeader
         title="Products & prices"
         subtitle="Changes save to the database and show in the shop immediately. Orders already placed keep their original prices."
-        actions={<div className="flex flex-wrap gap-2">{canEdit && <ImportProducts />}{may('products.add') && <Btn tone="primary" onClick={() => setEditing('new')}><Plus className="w-4 h-4" /> Add product</Btn>}</div>}
+        actions={<div className="flex flex-wrap gap-2">{canEdit && <BulkImages />}{canEdit && <ImportProducts />}{may('products.add') && <Btn tone="primary" onClick={() => setEditing('new')}><Plus className="w-4 h-4" /> Add product</Btn>}</div>}
       />
 
       {canEdit && needsPriceCount > 0 && (
@@ -367,7 +368,7 @@ export const ProductsSection: React.FC = () => {
                     )
                   )}
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center sm:gap-1 shrink-0">
                   {canShow && <Btn small tone="ghost" onClick={() => toggleInStock(p)} title={p.inStock && p.stockCount > 0 ? 'Mark out of stock' : 'Mark available'} aria-label={p.inStock && p.stockCount > 0 ? `Mark ${p.name} out of stock` : `Mark ${p.name} available`}>
                     {p.inStock && p.stockCount > 0 ? <PackageX className="w-4 h-4" /> : <PackageCheck className="w-4 h-4 text-emerald-700" />}
                   </Btn>}

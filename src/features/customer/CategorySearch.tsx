@@ -168,10 +168,12 @@ export const CategoryProducts: React.FC<{
       )}
 
       {results.length > 0 ? (
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
-          {results.map(product => (
-            <ProductCard key={product.id} product={product} onSelect={p => setSelectedProduct(p)} />
-          ))}
+        <div className="@container">
+          <div className="grid grid-cols-2 @2xl:grid-cols-3 @4xl:grid-cols-4 gap-3 @2xl:gap-5">
+            {results.map(product => (
+              <ProductCard key={product.id} product={product} onSelect={p => setSelectedProduct(p)} />
+            ))}
+          </div>
         </div>
       ) : (
         <div className="py-12 text-center bg-white/80 rounded-2xl border border-dashed border-emerald-200 p-8">

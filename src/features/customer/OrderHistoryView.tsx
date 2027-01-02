@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { Order } from '../../types';
 import { itemLabel, lineValue } from '../../utils/purchaseOptions';
 import { formatDateTime, isOrderOpen, ORDER_STATUS_LABELS, ORDER_STATUS_STYLES, PAYMENT_METHOD_LABELS, PAYMENT_STATUS_LABELS } from '../../utils/format';
+import { ItemImage } from '../../components/ItemImage';
 import { OrderDocumentModal } from '../orders/OrderDocumentModal';
 import { canShowInvoice, canShowReceipt, OrderDocumentKind } from '../orders/orderDocument';
 import { 
@@ -139,8 +140,9 @@ export const OrderHistoryView: React.FC<OrderHistoryViewProps> = ({ onCloseDrawe
                 {/* Items preview */}
                 <div className="bg-slate-50/80 p-2.5 rounded-xl border border-slate-100 text-xs text-slate-600 space-y-1">
                   {order.items.map((item, i) => (
-                    <div key={i} className="flex justify-between items-center text-[11px]">
-                      <span className="truncate pr-2 font-medium">
+                    <div key={i} className="flex items-center gap-2 text-[11px]">
+                      <ItemImage product={item.product} className="w-9 h-9" />
+                      <span className="flex-1 min-w-0 truncate font-medium">
                         {itemLabel(item)}
                       </span>
                       <span className="tabular-nums font-semibold text-slate-700 shrink-0">

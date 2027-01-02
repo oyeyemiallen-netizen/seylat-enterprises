@@ -7,6 +7,7 @@ import { findCartProblems } from '../../services/operations';
 import { addressLine, normalizePhone } from '../../utils/format';
 import { cartTotals } from '../../utils/cart';
 import { BANK_TRANSFER_CHARGE, BANK_TRANSFER_CHARGE_LABEL } from '../../utils/transferCharge';
+import { ItemImage } from '../../components/ItemImage';
 import { OrderSummaryRows } from './OrderSummaryRows';
 import { useCustomerLimits } from './useCustomerLimits';
 import { AddressFields, AddressForm, addressFromFields, addressProblem, emptyAddressFields, fieldsFromAddress } from './AddressForm';
@@ -322,8 +323,9 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ onClose }) => {
           <div className="p-4 bg-white rounded-2xl border border-slate-200 space-y-4">
             <ul className="space-y-2.5 pb-4 border-b border-slate-200 text-sm" aria-label="Items in this order">
               {cart.map(i => (
-                <li key={lineKey(i)} className="flex justify-between gap-3 text-slate-900">
-                  <span className="min-w-0 font-semibold">{i.product.name}
+                <li key={lineKey(i)} className="flex items-center gap-3 text-slate-900">
+                  <ItemImage product={i.product} />
+                  <span className="min-w-0 flex-1 font-semibold">{i.product.name}
                     <span className="block text-xs font-normal text-slate-500 tabular-nums">{quantityLabel(i)} at {storeProfile.currencySymbol}{i.product.price.toLocaleString()} per {unitWord(i.product.unit)}</span>
                   </span>
                   <span className="tabular-nums shrink-0 font-bold">{storeProfile.currencySymbol}{lineValue(i).toLocaleString()}</span>

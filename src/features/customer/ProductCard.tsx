@@ -88,7 +88,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
             </span>
           </div>
 
-          <h3 className="font-semibold text-slate-900 text-sm sm:text-base leading-snug group-hover:text-emerald-800 transition-colors line-clamp-1">
+          <h3 className="font-semibold text-slate-900 text-sm sm:text-base leading-snug group-hover:text-emerald-800 transition-colors line-clamp-2 break-words">
             {product.name}
           </h3>
 
@@ -98,7 +98,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
         </div>
 
         {/* Pricing & Cart Action */}
-        <div className="mt-3 pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="flex items-baseline gap-1.5">
               <span className="text-base sm:text-lg font-bold text-slate-900 tabular-nums">
@@ -116,7 +116,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, onSelect }) =
           {/* Touch-Friendly Add/Quantity Stepper (min 44px hitbox) */}
           <div 
             onClick={e => e.stopPropagation()} 
-            className="shrink-0"
+            className="shrink-0 ml-auto"
           >
             <AddToCartControl product={product} onChoose={() => onSelect(product)} />
           </div>

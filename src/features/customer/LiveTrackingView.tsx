@@ -11,6 +11,7 @@ import {
   statusReachedAt,
 } from '../../utils/format';
 import { OrderPaymentPanel, OrderUpdates } from './OrderPaymentPanel';
+import { ItemImage } from '../../components/ItemImage';
 import { AlertsCard } from '../inbox/AlertsCard';
 import { CancelRequestCard } from './CancelRequestCard';
 import { orderRef } from '../../services/support';
@@ -215,8 +216,9 @@ export const LiveTrackingView: React.FC = () => {
               const value = lineValue(item);
               const off = order.items.findIndex(x => x.product.id === item.product.id) === i ? productDiscount(order, item.product.id) : 0;
               return (
-                <div key={i} className="py-2 flex justify-between gap-3">
-                  <span className="text-slate-800">{itemLabel(item)}</span>
+                <div key={i} className="py-2 flex items-center gap-3">
+                  <ItemImage product={item.product} className="w-10 h-10" />
+                  <span className="flex-1 min-w-0 text-slate-800">{itemLabel(item)}</span>
                   {off > 0 ? (
                     <span className="tabular-nums text-right shrink-0">
                       <span className="line-through text-slate-400 mr-1.5" aria-label="Original price">{storeProfile.currencySymbol}{value.toLocaleString()}</span>

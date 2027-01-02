@@ -7,7 +7,7 @@ import { useApp } from '../../context/AppContext';
 import { X, Upload, Check, Image as ImageIcon, Plus, Zap, Loader2, Trash2, RefreshCw, Undo2 } from 'lucide-react';
 import { createProduct, findSameName, saveProductChanges } from '../../services/operations';
 import {
-  ACCEPT_ATTRIBUTE, deleteStoredImage, isPlaceholderImage, isStoredImage, PLACEHOLDER_IMAGE, prepareProductImage, PreparedImage, storeProductImage,
+  ACCEPT_ATTRIBUTE, deleteStoredImage, isPlaceholderImage, isStoredImage, PLACEHOLDER_IMAGE, prepareProductImage, PreparedImage, sameImageNote, storeProductImage,
 } from '../../services/productImages';
 import { ProductImage } from '../../components/ProductImage';
 
@@ -38,13 +38,6 @@ interface ProductEditorModalProps {
   onClose: () => void;
 }
 
-const PRESET_IMAGES = [
-  { label: 'Provisions & Supermarket Shelf', url: '/images/provisions_grocery_store_1794392731973.jpg' },
-  { label: 'Snacks, Chinchin & Party Packs', url: '/images/snacks_party_pack_1794392749062.jpg' },
-  { label: 'Instant Noodles & Custard', url: '/images/noodles_provisions_pack_1794392764529.jpg' },
-  { label: 'Fresh Bakery Butter Bread', url: '/images/product_sourdough_bread_1793950925141.jpg' },
-];
-
 const QUICK_STARTER_TEMPLATES: Array<{
   name: string;
   category: ProductCategory;
@@ -54,7 +47,6 @@ const QUICK_STARTER_TEMPLATES: Array<{
   prepTimeMinutes: string;
   stockCount: string;
   badge: string;
-  imageUrl: string;
 }> = [
   {
     name: 'Minimie Chinchin (44g Pocket Pack)',
@@ -65,7 +57,6 @@ const QUICK_STARTER_TEMPLATES: Array<{
     prepTimeMinutes: '1',
     stockCount: '50',
     badge: 'Popular',
-    imageUrl: '/images/snacks_party_pack_1794392749062.jpg',
   },
   {
     name: 'Indomie Bellefull (Chicken Flavour)',
@@ -76,7 +67,6 @@ const QUICK_STARTER_TEMPLATES: Array<{
     prepTimeMinutes: '3',
     stockCount: '40',
     badge: 'Mega Hunger',
-    imageUrl: '/images/noodles_provisions_pack_1794392764529.jpg',
   },
   {
     name: 'Checkers Custard Powder (Vanilla 2kg Tub)',
@@ -87,7 +77,6 @@ const QUICK_STARTER_TEMPLATES: Array<{
     prepTimeMinutes: '2',
     stockCount: '16',
     badge: 'Family Size',
-    imageUrl: '/images/noodles_provisions_pack_1794392764529.jpg',
   },
   {
     name: 'Beloxxi Cream Crackers (60g Double)',
@@ -98,7 +87,6 @@ const QUICK_STARTER_TEMPLATES: Array<{
     prepTimeMinutes: '1',
     stockCount: '60',
     badge: 'Double Pack',
-    imageUrl: '/images/snacks_party_pack_1794392749062.jpg',
   },
 ];
 
@@ -169,6 +157,7 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
   const undoImage = () => { setPendingImage(null); setImageUrl(originalImage); };
   const imageChanged = Boolean(pendingImage) || imageUrl !== originalImage;
   const hasImage = Boolean(pendingImage) || !isPlaceholderImage(imageUrl);
+  const samePicture = pendingImage && sameImageNote(allProducts, pendingImage, productToEdit?.id);
 
   const handleApplyTemplate = (tpl: typeof QUICK_STARTER_TEMPLATES[0]) => {
     setName(tpl.name);
@@ -179,8 +168,6 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
     setPrepTimeMinutes(tpl.prepTimeMinutes);
     setStockCount(tpl.stockCount);
     setBadge(tpl.badge);
-    setPendingImage(null);
-    setImageUrl(tpl.imageUrl);
     setInStock(true);
   };
 
@@ -609,29 +596,11 @@ export const ProductEditorModal: React.FC<ProductEditorModalProps> = ({ productT
                   JPG, JPEG, PNG or WEBP from your gallery, camera or computer. It is resized and compressed automatically, and customers see it as soon as you save.
                   {pendingImage && <> New image: {Math.round(pendingImage.bytes / 1024)} KB.</>}
                 </p>
+                {samePicture && <p className="text-xs text-amber-900 font-semibold">{samePicture.text}</p>}
                 {uploadError && <p role="alert" className="text-xs text-rose-600 font-semibold">{uploadError}</p>}
               </div>
             </div>
 
-            {/* Generic pictures (kept for products without their own photo yet) */}
-            <details className="group">
-              <summary className="cursor-pointer text-[11px] font-semibold text-slate-500 hover:text-slate-700 min-h-[28px] flex items-center">Or use a generic picture</summary>
-              <div className="grid grid-cols-2 gap-2 mt-2">
-                {PRESET_IMAGES.map((preset, idx) => (
-                  <button
-                    type="button"
-                    key={idx}
-                    onClick={() => { setPendingImage(null); setImageUrl(preset.url); }}
-                    className={`flex items-center gap-2 p-2 rounded-xl border text-left transition-all ${
-                      !pendingImage && imageUrl === preset.url ? 'border-emerald-700 bg-emerald-50 ring-1 ring-emerald-700' : 'border-slate-200 hover:border-slate-300'
-                    }`}
-                  >
-                    <img src={preset.url} alt="" className="w-9 h-9 rounded-lg object-cover bg-slate-100 shrink-0" />
-                    <span className="text-[11px] font-medium text-slate-800 line-clamp-1">{preset.label}</span>
-                  </button>
-                ))}
-              </div>
-            </details>
           </div>
 
           {/* Availability & Featured Toggles */}

@@ -208,14 +208,13 @@ export const Storefront: React.FC = () => {
             />
           </>
         ) : filteredProducts.length > 0 ? (
-          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
-            {filteredProducts.map(product => (
-              <ProductCard
-                key={product.id}
-                product={product}
-                onSelect={p => setSelectedProduct(p)}
-              />
-            ))}
+          // Columns follow the space there is, so names and prices also fit inside the phone frame.
+          <div className="@container">
+            <div className="grid grid-cols-2 @2xl:grid-cols-3 @4xl:grid-cols-4 gap-3 @2xl:gap-5">
+              {filteredProducts.map(product => (
+                <ProductCard key={product.id} product={product} onSelect={p => setSelectedProduct(p)} />
+              ))}
+            </div>
           </div>
         ) : (
           <div className="py-16 text-center bg-white rounded-2xl border border-dashed border-emerald-200 p-8">
